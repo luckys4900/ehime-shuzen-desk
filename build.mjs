@@ -34,7 +34,8 @@ const subHtml = (t) => t.split(' ｜ ').map((x) => `<span class="nw">${x}</span>
 const SITES = {
   repair: {
     dir: 'repair', slug: 'repair', name: '愛媛修繕デスク', sub: 'EHIME SHUZEN DESK', subJa: false,
-    theme: 'theme-repair', siteType: 'repair', businessLine: 'repair_desk', themeColor: '#17283f', og: 'og-repair.png',
+    theme: 'theme-repair', siteType: 'repair', businessLine: 'repair_desk', themeColor: '#17283f', og: 'og-repair.png', icon: 'favicon-repair.svg',
+    areaExtra: '<option>今治市（案件により対応）</option>',
     cta: '今ある1件を見積相談', sticky: '今ある1件を見積相談', stickyShort: '1件を見積相談',
     ctaSub: '法人・事業者様専用 ｜ いつもの施工会社との併用OK ｜ 松山市・近郊',
     ctaline: { concept: '普段の工事はそのままで。手が回らない案件だけ、ご相談ください。', services: '写真と物件情報から、対応できる施工パートナーを確認します。', flow: '写真と物件情報だけで、ご相談いただけます。' },
@@ -72,9 +73,9 @@ const SITES = {
 const pages = [
   { site: 'hub', slug: '', file: 'pages/hub.html', title: '愛媛の不動産・建物事業者向け 2つの相談窓口｜愛媛修繕デスク・売却前おまかせデスク', description: '建物修繕の第二施工店「愛媛修繕デスク」と、不動産会社向けの売却前の手配窓口「売却前おまかせデスク」のご案内です。' },
   { site: 'repair', slug: 'repair', home: true, file: 'sites/repair/pages/index.html', label: '愛媛修繕デスク トップ', title: '愛媛修繕デスク｜松山周辺の法人向け 建物修繕の相談窓口', description: '松山市・松前町・伊予市・東温市・砥部町の管理会社様、買取再販事業者様、店舗・施設運営者様向けの建物修繕の相談窓口。いつもの施工会社が手いっぱいの時に、写真と物件情報から修繕のご相談を受け付けます。' },
-  { site: 'repair', slug: 'repair/kanri', file: 'sites/repair/pages/kanri.html', label: '愛媛修繕デスク 管理会社様', title: '管理会社様へ｜愛媛修繕デスク', description: '退去後の原状回復、入居中の小修繕など、賃貸管理の修繕手配を写真から相談できる、もう一つの修繕窓口。いつもの施工会社との取引はそのままにご利用いただけます。' },
-  { site: 'repair', slug: 'repair/kaitori', file: 'sites/repair/pages/kaitori.html', label: '愛媛修繕デスク 買取再販事業者様', title: '買取再販事業者様へ｜愛媛修繕デスク', description: '仕入れ後の内装補修や販売前の手直しなど、買取再販物件の修繕を写真から相談できる窓口。工事範囲ごとに内訳の分かる見積をご案内します。' },
-  { site: 'repair', slug: 'repair/shop', file: 'sites/repair/pages/shop.html', label: '愛媛修繕デスク 店舗・施設運営者様', title: '店舗・施設運営者様へ｜愛媛修繕デスク', description: '店舗・事務所・施設の床や壁の補修、退店時の原状回復など。営業への影響を確認しながら、作業日時を含めてご相談いただけます。' },
+  { site: 'repair', slug: 'repair/kanri', file: 'sites/repair/pages/kanri.html', label: '愛媛修繕デスク 管理会社様', title: '管理会社様へ｜原状回復・小修繕の相談窓口（松山周辺）｜愛媛修繕デスク', description: '退去後の原状回復、入居中の小修繕など、賃貸管理の修繕手配を写真から相談できる、もう一つの修繕窓口。いつもの施工会社との取引はそのままにご利用いただけます。' },
+  { site: 'repair', slug: 'repair/kaitori', file: 'sites/repair/pages/kaitori.html', label: '愛媛修繕デスク 買取再販事業者様', title: '買取再販事業者様へ｜仕入れ後の内装補修・販売前の手直し（松山周辺）｜愛媛修繕デスク', description: '仕入れ後の内装補修や販売前の手直しなど、買取再販物件の修繕を写真から相談できる窓口。工事範囲ごとに内訳の分かる見積をご案内します。' },
+  { site: 'repair', slug: 'repair/shop', file: 'sites/repair/pages/shop.html', label: '愛媛修繕デスク 店舗・施設運営者様', title: '店舗・施設運営者様へ｜店舗・事務所の補修・原状回復（松山周辺）｜愛媛修繕デスク', description: '店舗・事務所・施設の床や壁の補修、退店時の原状回復など。営業への影響を確認しながら、作業日時を含めてご相談いただけます。' },
   { site: 'sale', slug: 'sale-support', home: true, file: 'sites/sale/pages/index.html', label: '売却前おまかせデスク トップ', title: '不動産会社向け｜売却前の現地対応・物件整備窓口｜売却前おまかせデスク（松山）', description: '松山周辺の不動産会社様向け、売却前の現地対応・物件整備の外部窓口。現地確認・必要作業の整理・見積・協力事業者の手配・完了確認・写真報告までを当デスクが窓口となって進めます。1案件から、いつもの業者はそのままでご相談いただけます。' },
   { site: 'hub', slug: 'partner', file: 'pages/partner.html', label: '協力事業者の募集', title: '協力事業者の募集｜愛媛修繕デスク・売却前おまかせデスク', description: '松山市・近郊で、建物の修繕や、売却前の残置物整理・清掃・草刈りなどに対応いただける事業者様を募集しています。許可や資格が必要な業務は、該当する許可・資格をお持ちの方にのみご依頼します。' },
   { site: 'hub', slug: 'credits', file: 'pages/credits.html', label: '写真クレジット', title: '写真クレジット｜愛媛修繕デスク・売却前おまかせデスク', description: '愛媛修繕デスク・売却前おまかせデスクのサイトで使用している写真の出典とライセンス。' },
@@ -146,26 +147,31 @@ function creditsHtml(base) {
 }
 
 /* ---------- 共通部品：ロゴ・ヘッダー・フッター ---------- */
-const logo = (site, href) => `<a class="logo${site.siteType === 'hub' ? ' logo--hub' : ''}" href="${href || './'}" aria-label="${site.name} トップページ">
+const logo = (site, href) => `<a class="logo${site.siteType === 'hub' ? ' logo--hub' : ''}" href="${href || './'}">
   <svg class="logo__mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false"><rect x="1" y="1" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M8 20 L20 9 L32 20" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 18 V31 H28 V18" fill="none" stroke="currentColor" stroke-width="2"/><rect x="17.5" y="23" width="5" height="8" class="logo__door"/></svg>
-  <span class="logo__text"><span class="logo__name">${site.name}</span><span class="logo__sub${site.subJa ? '' : ' logo__sub--en'}">${site.sub}</span></span>
+  <span class="logo__text"><span class="logo__name">${site.name}</span><span class="logo__sub${site.subJa ? '' : ' logo__sub--en'}"${site.subJa ? '' : ' aria-hidden="true"'}>${site.sub}</span><span class="sr-only"> トップページ</span></span>
 </a>`;
 
 const phoneLink = (cls, track) => PHONE ? `<a class="${cls}" href="${PHONE_HREF}" data-track="phone_click" data-track-pos="${track}">電話で相談</a>` : '';
 
-function header(site, root, siteBase) {
-  const items = site.nav.map((n) => `<li><a href="${n.root ? root : siteBase}${n.href}">${n.label}</a></li>`).join('');
+function header(site, root, siteBase, page) {
+  // 現在のページを指すメニュー項目に aria-current="page" を付ける（ページ内リンク #… は対象外）
+  const items = site.nav.map((n) => {
+    const target = (n.root ? '' : site.slug ? site.slug + '/' : '') + n.href;
+    const current = !n.href.startsWith('#') && target === (page.slug ? page.slug + '/' : '');
+    return `<li><a href="${n.root ? root : siteBase}${n.href}"${current ? ' aria-current="page"' : ''}>${n.label}</a></li>`;
+  }).join('');
   const cta = site.cta ? `${phoneLink('gnav__tel', 'header')}
       <a class="btn btn--primary gnav__cta" href="${siteBase}#form" data-intent="quote" data-track="cta_click" data-track-pos="header">${site.cta}</a>` : '';
   return `<a class="skip" href="#main">本文へスキップ</a>
 <header class="site-header">
   <div class="site-header__inner">
     ${logo(site, siteBase || './')}
+    <button class="menu-btn" type="button" aria-controls="gnav" aria-expanded="false"><span class="menu-btn__bars" aria-hidden="true"></span><span class="menu-btn__label">メニュー</span></button>
     <nav class="gnav" id="gnav" aria-label="メインメニュー">
       <ul class="gnav__list">${items}</ul>
       ${cta}
     </nav>
-    <button class="menu-btn" type="button" aria-controls="gnav" aria-expanded="false"><span class="menu-btn__bars" aria-hidden="true"></span><span class="menu-btn__label">メニュー</span></button>
   </div>
 </header>`;
 }
@@ -207,7 +213,7 @@ function footer(site, root, siteBase, page) {
     <p><small>&copy; 2026 ${OP.name ? esc(OP.name) : site.name}</small></p>
   </div>
 </footer>
-${mobile ? `<div class="mobile-cta${PHONE && !isPartner ? ' mobile-cta--two' : ''}">${mobile}</div>` : ''}`;
+${mobile ? `<div class="mobile-cta${PHONE && !isPartner ? ' mobile-cta--two' : ''}" role="region" aria-label="ご相談">${mobile}</div>` : ''}`;
 }
 
 /* ---------- 取引方針・連絡方法・会社情報（設定された項目だけを表示） ---------- */
@@ -249,7 +255,8 @@ function caseForm(site) {
     .replace('{{form_step2}}', partial(site, 'form-step2.html'))
     .replace('{{form_step3}}', existsSync(join(SRC, 'sites', site.dir, 'partials', 'form-step3.html')) ? partial(site, 'form-step3.html') : '')
     .replaceAll('{{photo_hint}}', site.photoHint)
-    .replaceAll('{{services_msg}}', site.services);
+    .replaceAll('{{services_msg}}', site.services)
+    .replace('{{area_extra}}', site.areaExtra || '');
 }
 
 // GA4 は測定IDが設定されている場合のみ読み込む（IDを自動生成しない）
@@ -257,6 +264,39 @@ const GA = CONFIG.ga4MeasurementId ? `<script async src="https://www.googletagma
 <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${CONFIG.ga4MeasurementId}');</script>
 ` : '';
 const RUNTIME_CONFIG = `<script>window.OSD_CONFIG=${JSON.stringify({ formEndpoint: CONFIG.formEndpoint || null, casePrefix: CONFIG.casePrefix || 'MAT' })};</script>`;
+
+// 静的アセットの内容ハッシュ（先頭8文字）をクエリに付け、更新時にキャッシュされた古い CSS/JS を使わせない
+const ASSET_V = Object.fromEntries(['style.css', 'main.js'].map((f) => [f, sha1(join(SRC, 'assets', f)).slice(0, 8)]));
+
+// 構造化データ（愛媛修繕デスクのみ）：ページに表示している内容だけを @graph にまとめる。運営者情報は設定済みの項目だけ追加する
+function jsonLd(page, site, canonical, html) {
+  if (site.siteType !== 'repair') return '';
+  const home = SITE_URL + site.slug + '/';
+  const lang = 'ja';
+  const provider = OP.name ? Object.fromEntries(Object.entries({ '@type': 'Organization', name: OP.name, telephone: OP.phone, email: OP.email, address: OP.address }).filter(([, v]) => v)) : null;
+  const graph = [
+    { '@type': 'WebSite', '@id': home + '#website', url: home, name: site.name, inLanguage: lang, ...(provider ? { publisher: provider } : {}) },
+    { '@type': 'WebPage', '@id': canonical + '#webpage', url: canonical, name: page.title, description: page.description, inLanguage: lang, isPartOf: { '@id': home + '#website' } },
+  ];
+  if (page.home) {
+    // 対応エリアは、同じページの「対応エリア」欄の「主な対応エリア」に載っている市町をそのまま使う
+    const areaRow = (html.match(/<section[^>]*id="area-map"[\s\S]*?<\/section>/) || [''])[0].match(/主な対応エリア<\/th><td><strong>([\s\S]*?)<\/strong>/);
+    const areas = areaRow ? [...areaRow[1].matchAll(/<span class="nw">([^<]+)<\/span>/g)].map((m) => m[1]) : [];
+    graph.push({
+      '@type': 'Service', '@id': home + '#service', name: site.name, serviceType: '建物修繕の相談窓口', url: home,
+      audience: { '@type': 'BusinessAudience' },
+      ...(areas.length ? { areaServed: areas.map((n) => ({ '@type': n.endsWith('市') ? 'City' : 'AdministrativeArea', name: n })) } : {}),
+      ...(provider ? { provider } : {}),
+    });
+  } else {
+    // 画面に表示しているパンくずリストと同じ内容
+    const crumbs = (html.match(/<nav class="crumbs"[\s\S]*?<\/nav>/) || [''])[0];
+    const items = [...crumbs.matchAll(/<li([^>]*)>([\s\S]*?)<\/li>/g)].map((m, i, all) => ({ '@type': 'ListItem', position: i + 1, name: m[2].replace(/<[^>]+>/g, '').trim(), item: i === all.length - 1 ? canonical : home }));
+    if (items.length) graph.push({ '@type': 'BreadcrumbList', '@id': canonical + '#breadcrumb', itemListElement: items });
+  }
+  const json = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }).replace(/</g, '\\u003c');
+  return `<script type="application/ld+json">${json}</script>\n`;
+}
 
 function layout(page, body) {
   const site = SITES[page.site];
@@ -301,22 +341,25 @@ ${PRODUCTION ? '' : '<meta name="robots" content="noindex, nofollow">\n'}<link r
 <meta property="og:description" content="${page.description}">
 <meta property="og:url" content="${canonical}">
 <meta property="og:image" content="${SITE_URL}assets/${site.og}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${site.name}">
 <meta property="og:locale" content="ja_JP">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="${site.themeColor}">
 ${RUNTIME_CONFIG}
-${GA}
+${GA}${jsonLd(page, site, canonical, html)}
 <meta name="build" content="${BUILD_ID}">
-<link rel="icon" href="${root}assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="${root}assets/${site.icon || 'favicon.svg'}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="${root}assets/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Shippori+Mincho+B1:wght@500;600;700&display=swap">
-<link rel="stylesheet" href="${root}assets/style.css">
-<script src="${root}assets/main.js" defer></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400..700&family=Shippori+Mincho+B1:wght@600&display=swap">
+<link rel="stylesheet" href="${root}assets/style.css?v=${ASSET_V['style.css']}">
+<script src="${root}assets/main.js?v=${ASSET_V['main.js']}" defer></script>
 </head>
 <body class="${bodyClass}" data-site-type="${site.siteType}"${site.businessLine ? ` data-business-line="${site.businessLine}"` : ''}>
-${header(site, root, siteBase)}
+${header(site, root, siteBase, page)}
 <main id="main">
 ${html}
 </main>

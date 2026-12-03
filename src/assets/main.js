@@ -78,7 +78,10 @@
   var menuBtn = document.querySelector('.menu-btn');
   var gnav = document.getElementById('gnav');
   if (menuBtn && gnav) {
+    // メニューを開いている間は、背後のページ本体・フッター・固定CTAにフォーカスが入らないようにする（閉じる経路はすべて setOpen を通る）
+    var behind = document.querySelectorAll('#main, .site-footer, .mobile-cta');
     var setOpen = function (open) {
+      behind.forEach(function (el) { if (open) el.setAttribute('inert', ''); else el.removeAttribute('inert'); });
       menuBtn.setAttribute('aria-expanded', String(open));
       menuBtn.querySelector('.menu-btn__label').textContent = open ? '閉じる' : 'メニュー';
       gnav.classList.toggle('is-open', open);

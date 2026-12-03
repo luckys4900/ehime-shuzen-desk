@@ -43,3 +43,20 @@ SITE_IMPLEMENTATION_70 = 上記合計 70 以上。
 - 自動（2サイト化で追加）：/repair/ と /sale-support/ それぞれのヒーローH1・CTA・必須の立ち位置の文言・相手サイトの文言が混ざっていないこと、両サイトからの送信が同じ受け側の台帳に「サービス」列付きで保存されること、計測イベントの `site_type`、分岐ページの2サイトへのリンク、旧URLの転送先。業種別ページは 390px と 1440px のみで表示崩れを確認
 - 独立監査：制作に関与していない Claude subagent が REJECT 権限付きで採点（`audit-round*.md`、最終結果は `audit-final.md`）
 - 公開URL：GitHub Actions の `verify` ジョブで同じQAを公開URLに対して実行
+
+## 任意のOSSチェック（開発時のみ）
+
+公開前の確認として、次のOSSツールを手元で一度だけ走らせることができます。いずれも開発時の確認用で、`package.json` の依存関係には含めず、`npx` で都度取得します（本サイトのビルド・`scripts/qa.mjs`・公開物には影響しません）。先に `node build.mjs` で `dist/` を作り、`node scripts/serve.mjs`（`http://localhost:4173/ehime-shuzen-desk/`）で配信しておきます。
+
+- **Lighthouse**（性能・アクセシビリティ・SEO。モバイル設定が既定）：
+  `npx lighthouse http://localhost:4173/ehime-shuzen-desk/repair/ --only-categories=performance,accessibility,seo,best-practices --output=json --output-path=./lh-repair.json --chrome-flags="--headless=new"`
+- **html-validate**（標準ルール＋a11y）：同じ `name` を共有するラジオボタン・チェックボックス（フォームの選択肢）は正しい書き方なので、`form-dup-name` で共有を許可する設定にします。
+  `.htmlvalidate.json`（コミットせず、一時ファイルで可）：
+  `{ "extends": ["html-validate:standard", "html-validate:a11y"], "rules": { "form-dup-name": ["error", { "shared": ["radio", "checkbox"] }] } }`
+  `npx html-validate -c .htmlvalidate.json "dist/**/*.html"`
+- **linkinator**（リンク切れ。サブパス配信のため、起点は配信中のURL）：
+  `npx linkinator http://localhost:4173/ehime-shuzen-desk/ --recurse --skip "^https?://(?!localhost)"`
+- **axe-core**（アクセシビリティ。Playwright で各ページに注入）：
+  `npm i --no-save --prefix /tmp/axe axe-core` のあと、`page.addScriptTag({ path: '/tmp/axe/node_modules/axe-core/axe.min.js' })` で注入し、`await page.evaluate(() => axe.run())` の `violations` を確認します。390px と 1440px の両方で実行し、`label-content-name-mismatch` と `region` が 0 件であることを見ます。
+
+結果は参考情報です。指摘は内容を確認したうえで、必要なものだけを修正します（外部の評価値をそのまま合格基準にはしません）。

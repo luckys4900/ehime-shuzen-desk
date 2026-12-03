@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join, extname } from 'node:path';
 const DEFAULT_DIST = new URL('../dist/', import.meta.url).pathname;
 const BASE = '/ehime-shuzen-desk/';
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.png': 'image/png', '.xml': 'application/xml', '.txt': 'text/plain' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.json': 'application/json', '.png': 'image/png', '.xml': 'application/xml', '.txt': 'text/plain' };
 export function serve(port = 4173, DIST = DEFAULT_DIST) {
   return new Promise((resolve) => {
     const srv = createServer(async (req, res) => {
