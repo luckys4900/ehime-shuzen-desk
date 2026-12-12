@@ -290,7 +290,7 @@ async function caseSend(handler, site = 'sale', e2e = false) {
   await p2.addInitScript(() => document.addEventListener('osd:track', (e) => window.__qaEv(e.detail.name + '|' + e.detail.params.site_type)));
   await p2.route('**/__qa_endpoint', async (route) => { bodies.push(route.request().postData() || ''); await handler(route); });
   if (site === 'sale') {
-    await p2.goto(SALE + '?utm_source=qa&utm_campaign=sales-test' + (e2e ? '&e2e=1' : ''), { waitUntil: 'networkidle' });
+    await p2.goto(SALE + '?utm_source=qa&utm_campaign=sales-test' + (e2e !== false ? '&e2e=' + (e2e === true ? '1' : e2e) : ''), { waitUntil: 'networkidle' });
     await p2.click('.hero a[data-track="hero_cta_click"]');
     await p2.locator('label.choice:has(input[name="status"][value="媒介中"])').click();
     await p2.locator('label.choice:has(input[value="空室清掃"])').click();
@@ -342,7 +342,14 @@ if (live.out.draft) fail('draft not cleared after successful send'); else ok('dr
   if ('test' in JSON.parse(live.bodies[0] || '{}') || live.out.e2eNotice) fail('normal visit shows e2e notice or sends test: ' + live.out.e2eNotice); else ok('e2e: normal visit has no test notice and payload has no test flag');
   const e2e = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'TEST-MAT-20261005-001' }) }), 'sale', true);
   const ej = JSON.parse(e2e.bodies[0] || '{}');
-  if (ej.test !== true || !/^テスト送信モード/.test(e2e.out.e2eNotice) || !/before-submit$/.test(e2e.out.e2eNotice)) fail('e2e mode: ' + JSON.stringify({ t: ej.test, n: e2e.out.e2eNotice })); else ok('e2e: ?e2e=1 shows テスト送信モード notice above the submit button and sends test:true');
+  if (ej.test !== true || ej.e2e_token !== '1' || !/^テスト送信モード/.test(e2e.out.e2eNotice) || !/before-submit$/.test(e2e.out.e2eNotice)) fail('e2e mode: ' + JSON.stringify({ t: ej.test, n: e2e.out.e2eNotice })); else ok('e2e: ?e2e=1 shows テスト送信モード notice above the submit button and sends test:true');
+  const okFetch = (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'TEST-MAT-20261005-001' }) });
+  const tk = await caseSend(okFetch, 'sale', 'qa-token-9Z');
+  const tj = JSON.parse(tk.bodies[0] || '{}');
+  if (tj.test !== true || tj.e2e_token !== 'qa-token-9Z' || !/^テスト送信モード/.test(tk.out.e2eNotice)) fail('e2e token: ' + JSON.stringify({ t: tj.test, k: tj.e2e_token })); else ok('e2e: ?e2e=<token> sends the token value as e2e_token (server decides whether it matches)');
+  const te = await caseSend(okFetch, 'sale', '');
+  const tej = JSON.parse(te.bodies[0] || '{}');
+  if ('test' in tej || 'e2e_token' in tej || te.out.e2eNotice) fail('empty ?e2e= must not enable test mode: ' + JSON.stringify(tej)); else ok('e2e: an empty ?e2e= does not enable test mode');
 }
 const l500 = await caseSend((route) => route.fulfill({ status: 500, body: 'x' }));
 if (l500.out.done || !/送信できませんでした/.test(l500.out.err) || l500.out.thumbs !== 2 || l500.out.disabled) fail('server error handling: ' + JSON.stringify(l500.out)); else ok('server error: message shown, photos kept, button re-enabled');

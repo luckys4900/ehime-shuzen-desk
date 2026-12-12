@@ -23,7 +23,9 @@ var CASE_HEADERS = [
   '見積提出予定（quote_due_at）', '見積提出（quote_at）', '発注（ordered_at）', '着工（work_start_at）', '完了（completed_at）', '写真報告（report_at）',
   '見積金額', '成約', '成約金額', '粗利', '再依頼', 'メモ',
   // 営業台帳との連携列。既存の列名対応を壊さないよう、必ず末尾に追加する
-  '法人ID', '施工パートナーID', '営業段階', '営業経路'
+  '法人ID', '施工パートナーID', '営業段階', '営業経路',
+  // ref= が一致した法人の候補。公開フォームから届く値は偽装できるため、法人ID は人が確認して入れ、ここには候補だけを入れる
+  '法人ID(候補・要確認)'
 ];
 // 案件ごとの営業段階（案件の進み具合を9段階で見る。詳細な12段階の流れは「対応状況」＝CASE_STAGES）
 var SALES_CASE_STAGES = ['案件相談', '施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金', '失注'];
@@ -50,7 +52,37 @@ function props_() { return PropertiesService.getScriptProperties(); }
 function prop_(k, dflt) { var v = props_().getProperty(k); return v === null || v === undefined || v === '' ? dflt : v; }
 function json_(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
 function str_(v, max) { v = v === undefined || v === null ? '' : String(v); return v.slice(0, max || 2000); }
-function list_(v) { return Array.isArray(v) ? v.map(function (x) { return str_(x, 100); }) : (v ? [str_(v, 100)] : []); }
+function list_(v) {
+  if (Array.isArray(v)) return v.slice(0, 30).filter(function (x) { return typeof x === 'string' || typeof x === 'number'; }).map(function (x) { return str_(x, 100); });
+  return typeof v === 'string' || typeof v === 'number' ? (v ? [str_(v, 100)] : []) : [];
+}
+
+/**
+ * シートへ書く値を無害化する（公開フォーム・CSV 取り込みなど外部から来た値は、必ずこれを通してから書く）。
+ * 先頭が = + - @ タブ CR の文字列は、数式として実行されないよう ' を付けて文字列にする。
+ * 先頭が 0 の数字だけの文字列（電話番号・郵便番号・ID）も ' を付け、先頭の 0 が消えないようにする。
+ */
+function cell_(v) {
+  if (typeof v !== 'string' || v === '') return v;
+  if (v.charAt(0) === "'") return v;
+  return (/^[=+\-@\t\r]/.test(v) || /^0\d+$/.test(v)) ? "'" + v : v;
+}
+// 数字だけでも常に文字列として保存する列（電話番号・法人番号は、数値にされると先頭の 0 や桁が崩れる）
+var TEXT_COLUMNS = ['電話番号', '法人番号'];
+function cellFor_(header, v) {
+  if (TEXT_COLUMNS.indexOf(header) >= 0 && typeof v === 'string' && v !== '' && v.charAt(0) !== "'") return cell_("'" + v);
+  return cell_(v);
+}
+
+// 金額（円）：1〜90億円の整数。数値か、数字だけの文字列のみ受け付ける（空・null・空白・16進・小数・負数は拒否）
+var MAX_YEN = 9000000000;
+function intYen_(v) {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 0 ? v : null;
+  if (typeof v === 'string' && /^\d{1,16}$/.test(v)) { var n = Number(v); return Number.isSafeInteger(n) ? n : null; }
+  return null;
+}
+function yen_(v) { var n = intYen_(v); return n !== null && n > 0 && n <= MAX_YEN ? n : null; }
+var YEN_ERROR = '金額が不正（1〜9,000,000,000 の整数の円。数字だけで入力してください）';
 
 /** 初回のみ実行：台帳スプレッドシートと写真フォルダを作成し、設定を保存する */
 function setup() {
@@ -139,20 +171,26 @@ function validateCase_(d) {
   return errors;
 }
 
+// 保存する写真の形式（MIME → 拡張子）。HTML・SVG・実行ファイルなどは保存しない。拡張子は送信者のファイル名ではなく MIME から決める
+var PHOTO_TYPES = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/heic': '.heic', 'image/heif': '.heif' };
+
 function savePhotos_(caseId, photos) {
   if (!Array.isArray(photos) || !photos.length) return { count: 0, url: '' };
   var root = DriveApp.getFolderById(prop_('PHOTO_FOLDER_ID'));
   var folder = root.createFolder(caseId);
   var count = 0;
   photos.slice(0, MAX_PHOTOS).forEach(function (p, i) {
-    var m = /^data:([\w\/+.-]+);base64,(.+)$/.exec(str_(p && p.dataUrl, 30 * 1024 * 1024));
-    if (!m) return;
-    var bytes = Utilities.base64Decode(m[2]);
-    if (bytes.length > MAX_PHOTO_BYTES) return;
-    var ext = m[1] === 'image/jpeg' ? '.jpg' : '';
-    var name = String(i + 1).padStart ? String(i + 1).padStart(2, '0') : ('0' + (i + 1)).slice(-2);
-    folder.createFile(Utilities.newBlob(bytes, m[1], name + '_' + str_(p.name, 80).replace(/[\\\/:*?"<>|]/g, '_') + (ext && !/\.jpe?g$/i.test(p.name || '') ? ext : '')));
-    count++;
+    try {
+      var m = /^data:([\w\/+.-]+);base64,(.+)$/.exec(str_(p && p.dataUrl, 30 * 1024 * 1024));
+      if (!m) return;
+      var type = m[1].toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(PHOTO_TYPES, type)) return;      // 許可していない形式は保存しない（案件の受付は続ける）
+      var bytes = Utilities.base64Decode(m[2]);
+      if (bytes.length > MAX_PHOTO_BYTES) return;
+      var base = str_(p.name, 80).replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/[\\\/:*?"<>|\s]/g, '_').replace(/^\.+/, '') || 'photo';
+      folder.createFile(Utilities.newBlob(bytes, type, pad_(i + 1, 2) + '_' + base + PHOTO_TYPES[type]));
+      count++;
+    } catch (e) { console.error(e); }     // 壊れた写真1枚で受付全体を失敗させない
   });
   return { count: count, url: folder.getUrl() };
 }
@@ -164,9 +202,45 @@ function notify_(subject, lines) {
   return true;
 }
 
-/** テスト送信か：payload の test が true、または会社名が【テスト】で始まる。本番の案件番号・営業台帳・顧客に影響させないための目印 */
+/**
+ * 全体のレート制限（10分あたりの受付数）。スクリプト プロパティ RATE_LIMIT_PER_10MIN（既定 30）。
+ * 超えたら false を返す。呼び出し側で LockService のロックを取っていること。CacheService が使えないときは制限しない
+ */
+function rateLimitOk_(now) {
+  var limit = Number(prop_('RATE_LIMIT_PER_10MIN', '30'));
+  if (!isFinite(limit) || limit <= 0) limit = 30;
+  try {
+    var cache = CacheService.getScriptCache();
+    var key = 'RL_' + Math.floor(now.getTime() / 600000);
+    var n = Number(cache.get(key) || '0');
+    if (n >= limit) return false;
+    cache.put(key, String(n + 1), 660);
+  } catch (e) { console.error(e); }
+  return true;
+}
+
+/**
+ * テスト送信か：payload の test が true で、かつ e2e_token がスクリプト プロパティ E2E_TOKEN と一致するときだけ。
+ * E2E_TOKEN が未設定（既定）のときはテストモードそのものが無効。会社名が【テスト】でもトークンが無ければ通常の案件として扱う
+ */
 function isTestCase_(d) {
-  return !!d && (d.test === true || /^【テスト】/.test(str_(d.company, 200).trim()));
+  var tok = prop_('E2E_TOKEN', '');
+  return !!d && d.test === true && tok !== '' && typeof d.e2e_token === 'string' && d.e2e_token === tok;
+}
+
+/** 案件の行のメモ欄に追記する（通知の失敗など、行を書いたあとで分かったこと用）。失敗しても受付は成功のまま */
+function appendCaseMemo_(caseId, text) {
+  try {
+    var t = mustTable_('案件');
+    var col = t.headers.indexOf('メモ') + 1;
+    if (col < 1) return;
+    for (var i = 0; i < t.rows.length; i++) {
+      if (String(t.rows[i].o['案件番号']) !== caseId) continue;
+      var old = String(t.rows[i].o['メモ'] || '');
+      t.sheet.getRange(t.rows[i].n, col).setValue(cellFor_('メモ', old ? old + '／' + text : text));
+      return;
+    }
+  } catch (e) { console.error(e); }
 }
 
 function handleCase_(d, now) {
@@ -179,11 +253,22 @@ function handleCase_(d, now) {
   var caseId;
   var isTest = isTestCase_(d);
   // テストは「TEST-」付きの別番号にして、本番の連番を進めない
-  try { caseId = nextId_((isTest ? 'TEST-' : '') + prop_('CASE_PREFIX', 'MAT'), now); } finally { lock.releaseLock(); }
+  try {
+    if (!rateLimitOk_(now)) return { ok: false, error: 'busy' };
+    caseId = nextId_((isTest ? 'TEST-' : '') + prop_('CASE_PREFIX', 'MAT'), now);
+  } finally { lock.releaseLock(); }
   var photos = savePhotos_(caseId, d.photos);
   var route = deriveSalesRoute_(d);
-  var houjinId = '';
-  if (!isTest) { try { houjinId = route.ref && findCompanyById_(route.ref) ? route.ref : ''; } catch (e2) { console.error(e2); } }  // テストでは営業台帳の法人に触れない
+  // ref= は誰でも書ける値。法人の状態は変えず、存在する法人IDなら「候補」の列にだけ入れる（確定は人が行う）
+  var candidate = '';
+  if (!isTest) { try { candidate = route.ref && findCompanyById_(route.ref) ? route.ref : ''; } catch (e2) { console.error(e2); } }
+  var memo = [];
+  if (isTest) memo.push('E2E テスト');
+  else {
+    if (d.test !== undefined && d.test !== false) memo.push('test フラグあり・トークン不一致のため通常の案件として処理');
+    if (/^【テスト】/.test(str_(d.company, 200).trim())) memo.push('会社名が【テスト】だがトークン不一致のため通常の案件として処理');
+  }
+  if (candidate) memo.push('ref一致：要確認');
   var services = list_(d.services).join('、');
   var v = {
     '受付日時': Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), '案件番号': caseId, 'サービス': lineName, 'サービス区分': line,
@@ -191,17 +276,21 @@ function handleCase_(d, now) {
     '物件エリア': str_(d.area, 50), '物件住所': str_(d.address, 300), '物件・建物種別': str_(d.ptype, 30), '使用状況': str_(d.occupancy, 30),
     '売却工程': str_(d.status, 30), '物件の状況': list_(d.features).join('、'), '緊急度': str_(d.urgency, 50), '普段の施工会社で対応できない理由': list_(d.reason).join('、'),
     '希望時期': str_(d.timing, 30), '相談内容': services, '補足説明': str_(d.note, 3000), '写真枚数': photos.count, '写真フォルダ': photos.url,
-    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': isTest ? '見送り・失注' : '案件受付', 'メモ': isTest ? 'E2E テスト' : '',
-    '法人ID': houjinId, '営業段階': '案件相談', '営業経路': route.text
+    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': isTest ? '見送り・失注' : '案件受付', 'メモ': memo.join('／'),
+    '法人ID': '', '営業段階': isTest ? '失注' : '案件相談', '営業経路': route.text, '法人ID(候補・要確認)': candidate
   };
-  var row = CASE_HEADERS.map(function (h) { return v[h] === undefined ? '' : v[h]; });
-  SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('案件').appendRow(row);
-  if (houjinId) { try { markCompanyConsulted_(houjinId); } catch (e3) { console.error(e3); } }
+  // 列の位置ではなく見出しの名前で書く（列の挿入・並べ替えがあってもずれない）
+  var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('案件');
+  appendObj_(sheet, headersOf_(sheet), v);
   var lines = ['【' + lineName + '】に案件相談が届きました。', ''];
   // 入力のあった項目だけを載せる（サービスごとに質問が異なるため）
   CASE_HEADERS.slice(0, CASE_HEADERS.indexOf('対応状況')).forEach(function (h) { if (['受付日時', 'サービス区分', '写真フォルダ'].indexOf(h) < 0 && v[h] !== '' && v[h] !== undefined) lines.push(h + '：' + v[h]); });
   lines.push('写真フォルダ：' + (photos.url || '－'), '', '台帳：https://docs.google.com/spreadsheets/d/' + prop_('SHEET_ID') + '/edit');
-  notify_((isTest ? '[TEST]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
+  if (memo.length) lines.push('メモ：' + memo.join('／'));
+  // 通知メールの失敗（日次の送信上限など）は、受付の成否と切り離す：行と写真は保存済みなので、顧客にはエラーを返さない
+  try {
+    notify_((isTest ? '[TEST]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
+  } catch (e4) { console.error(e4); appendCaseMemo_(caseId, '通知失敗'); }
   return { ok: true, caseId: caseId };
 }
 
@@ -210,10 +299,20 @@ function handlePartner_(d, now) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   var id;
-  try { id = nextId_('PTN', now); } finally { lock.releaseLock(); }
-  var row = [Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), id, str_(d.p_company, 200), str_(d.p_name, 100), str_(d.p_tel, 30), str_(d.p_email, 200), str_(d.p_city, 100), list_(d.p_trades).join('、'), str_(d.p_license, 2000), list_(d.p_area).join('、'), str_(d.p_note, 2000), str_(d.page, 300), 'INTERVIEW_PENDING'];
-  SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('協力事業者').appendRow(row);
-  notify_('【協力事業者の登録相談】' + id + '｜' + row[2], ['協力事業者の登録相談が届きました。', '', '受付番号：' + id, '会社名・屋号：' + row[2], 'ご担当者名：' + row[3], '電話番号：' + row[4], 'メールアドレス：' + row[5], '対応できる作業：' + row[7], '保有している許可・資格：' + (row[8] || '－')]);
+  try {
+    if (!rateLimitOk_(now)) return { ok: false, error: 'busy' };
+    id = nextId_('PTN', now);
+  } finally { lock.releaseLock(); }
+  var o = {
+    '受付日時': Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), '受付番号': id, '会社名・屋号': str_(d.p_company, 200), 'ご担当者名': str_(d.p_name, 100), '電話番号': str_(d.p_tel, 30),
+    'メールアドレス': str_(d.p_email, 200), '所在地': str_(d.p_city, 100), '対応できる作業': list_(d.p_trades).join('、'), '保有している許可・資格': str_(d.p_license, 2000),
+    '対応可能なエリア': list_(d.p_area).join('、'), 'その他': str_(d.p_note, 2000), '送信元ページ': str_(d.page, 300), '状態': 'INTERVIEW_PENDING'
+  };
+  var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('協力事業者');
+  appendObj_(sheet, headersOf_(sheet), o);
+  try {
+    notify_('【協力事業者の登録相談】' + id + '｜' + o['会社名・屋号'], ['協力事業者の登録相談が届きました。', '', '受付番号：' + id, '会社名・屋号：' + o['会社名・屋号'], 'ご担当者名：' + o['ご担当者名'], '電話番号：' + o['電話番号'], 'メールアドレス：' + o['メールアドレス'], '対応できる作業：' + o['対応できる作業'], '保有している許可・資格：' + (o['保有している許可・資格'] || '－')]);
+  } catch (e) { console.error(e); }
   return { ok: true, caseId: id };
 }
 
@@ -263,8 +362,15 @@ function mustTable_(name) {
   return t;
 }
 
+/** シートの見出し行だけを読む（行の追記を列名で行うため） */
+function headersOf_(sheet) {
+  var last = sheet.getLastColumn();
+  return last > 0 ? sheet.getRange(1, 1, 1, last).getValues()[0] : [];
+}
+
+/** 見出しの名前で1行追記する。書く値はすべて cellFor_ を通す（数式・先頭ゼロ・数値化への対策） */
 function appendObj_(sheet, headers, obj) {
-  sheet.appendRow(headers.map(function (h) { return obj[h] === undefined ? '' : obj[h]; }));
+  sheet.appendRow(headers.map(function (h) { return obj[h] === undefined ? '' : cellFor_(h, obj[h]); }));
 }
 
 // ---------- 重複検出 ----------
@@ -282,6 +388,20 @@ function urlHost_(url) {
   return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
 }
 
+// 多くの会社が共有するホスト（SNS・ポータル・無料サイト）。ホストだけでは同じ会社と言えないので、パスまで一致したときだけ重複とみなす
+var SHARED_HOSTS = ['facebook.com', 'instagram.com', 'x.com', 'twitter.com', 'line.me', 'ameblo.jp', 'note.com', 'jimdo.com', 'jimdofree.com', 'jimdosite.com', 'wix.com', 'wixsite.com', 'sites.google.com', 'google.com', 'blogspot.com', 'suumo.jp', 'homes.co.jp', 'athome.co.jp'];
+
+/** 公式URLの照合キー。通常はホスト、共有ホストは「ホスト＋パス」（パスが無ければ ''＝照合しない） */
+function urlKey_(url) {
+  var host = urlHost_(url);
+  if (!host) return '';
+  var shared = SHARED_HOSTS.some(function (h) { return host === h || host.slice(-(h.length + 1)) === '.' + h; });
+  if (!shared) return host;
+  var pm = /^(?:https?:\/\/)?[^\/?#\s]+(\/[^?#\s]*)/i.exec(str_(url, 500).trim());
+  var path = pm ? pm[1].replace(/\/+$/, '').toLowerCase() : '';
+  return path ? host + path : '';
+}
+
 function normalizeBangou_(v) { return str_(v, 40).replace(/[^0-9]/g, ''); }
 
 /** 既存の法人IDを返す（無ければ ''）。法人番号 → 公式URLのホスト → 正規化した法人名 の順に照合する */
@@ -291,9 +411,9 @@ function findDuplicateCompany_(name, url, houjinBangou) {
 }
 
 function findDuplicateIn_(rows, name, url, houjinBangou) {
-  var bg = normalizeBangou_(houjinBangou), host = urlHost_(url), nn = normalizeCompanyName_(name), i;
+  var bg = normalizeBangou_(houjinBangou), host = urlKey_(url), nn = normalizeCompanyName_(name), i;
   if (bg) for (i = 0; i < rows.length; i++) if (normalizeBangou_(rows[i].o['法人番号']) === bg) return String(rows[i].o['法人ID']);
-  if (host) for (i = 0; i < rows.length; i++) if (urlHost_(rows[i].o['公式URL']) === host) return String(rows[i].o['法人ID']);
+  if (host) for (i = 0; i < rows.length; i++) if (urlKey_(rows[i].o['公式URL']) === host) return String(rows[i].o['法人ID']);
   if (nn) for (i = 0; i < rows.length; i++) if (normalizeCompanyName_(rows[i].o['法人名']) === nn) return String(rows[i].o['法人ID']);
   return '';
 }
@@ -354,41 +474,51 @@ function updateCompany_(id, patch, now) {
     var headers = found.table.headers;
     Object.keys(o).forEach(function (k) {
       var col = headers.indexOf(k) + 1;
-      if (col > 0 && String(o[k]) !== String(found.row.o[k])) found.table.sheet.getRange(found.row.n, col).setValue(o[k]);
+      if (col > 0 && String(o[k]) !== String(found.row.o[k])) found.table.sheet.getRange(found.row.n, col).setValue(cellFor_(k, o[k]));
     });
     return { ok: true, id: id };
   });
 }
 
-/** 案件が営業リンク経由で届いたとき、まだ案件化していない法人の営業段階を「案件相談」にする */
-function markCompanyConsulted_(id) {
-  var found = findCompanyById_(id);
-  if (found && ['未接触', '接触済み', '返信あり', '商談'].indexOf(String(found.row.o['営業段階'])) >= 0) updateCompany_(id, { '営業段階': '案件相談' });
-}
-
 // ---------- CSV 取り込み ----------
 
-/** 引用符つきCSV（改行・"" エスケープ・BOM・CRLF）を行の配列にする */
-function parseCsv_(text) {
-  var s = String(text || '').replace(/^﻿/, '');
-  var rows = [], row = [], cell = '', q = false, i, ch;
-  for (i = 0; i < s.length; i++) {
-    ch = s.charAt(i);
+/**
+ * 引用符つきCSV（改行・"" エスケープ・BOM・CRLF）を解析する。返値 {rows, malformed}。
+ * 閉じていない " があるときは、その行だけを不正として数え（malformed）、次の行から読み直す（以降の全行を1つのセルに飲み込まない）
+ */
+function parseCsvEx_(text) {
+  var s = String(text || '').replace(/^\uFEFF/, '');
+  var rows = [], malformed = 0, pos = 0;
+  while (pos < s.length) {
+    var row = [], cell = '', q = false, i = pos, ch, done = false, rowStart = pos;
+    for (; i < s.length; i++) {
+      ch = s.charAt(i);
+      if (q) {
+        if (ch === '"') { if (s.charAt(i + 1) === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ',') { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && s.charAt(i + 1) === '\n') i++;
+        done = true; i++; break;
+      } else cell += ch;
+    }
     if (q) {
-      if (ch === '"') { if (s.charAt(i + 1) === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
-    } else if (ch === '"') q = true;
-    else if (ch === ',') { row.push(cell); cell = ''; }
-    else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && s.charAt(i + 1) === '\n') i++;
-      row.push(cell); cell = '';
-      if (row.length > 1 || row[0] !== '') rows.push(row);
-      row = [];
-    } else cell += ch;
+      // 入力の終わりまで引用符が閉じなかった：この行を捨て、この行の次の改行から読み直す
+      malformed++;
+      var nl = s.slice(rowStart).search(/[\r\n]/);
+      if (nl < 0) break;
+      pos = rowStart + nl + 1;
+      if (s.charAt(pos - 1) === '\r' && s.charAt(pos) === '\n') pos++;
+      continue;
+    }
+    row.push(cell);
+    if (row.length > 1 || row[0] !== '') rows.push(row);
+    pos = done ? i : s.length;
   }
-  row.push(cell);
-  if (row.length > 1 || row[0] !== '') rows.push(row);
-  return rows;
+  return { rows: rows, malformed: malformed };
 }
+
+function parseCsv_(text) { return parseCsvEx_(text).rows; }
 
 // 調査CSVの見出し（先頭一致）→ 法人シートの列。「メモ」へ入るものは [メモ見出し] を付ける
 var CSV_COLUMNS = [
@@ -406,11 +536,13 @@ function csvColumnFor_(header) {
 
 /** 調査CSV（A/B 両方の見出し）を法人シートに取り込む。重複は追加せず、除外=YES は別カウントで飛ばす */
 function importCompaniesFromCsv_(csvText, now) {
-  var data = parseCsv_(csvText);
+  var parsed = parseCsvEx_(csvText), data = parsed.rows;
   var result = { added: 0, duplicates: 0, excluded: 0 };
-  if (!data.length) return result;
+  var bad = parsed.malformed;
+  if (!data.length) { if (bad) result.malformed = bad; return result; }
   var map = data[0].map(csvColumnFor_);
   for (var r = 1; r < data.length; r++) {
+    if (data[r].length > data[0].length) { bad++; continue; }       // 列数が見出しより多い行は、カンマの混入などで列がずれているので取り込まない
     var c = {}, memo = [];
     for (var j = 0; j < map.length; j++) {
       var m = map[j], v = data[r][j] === undefined ? '' : String(data[r][j]).trim();
@@ -424,6 +556,7 @@ function importCompaniesFromCsv_(csvText, now) {
     if (!res.ok) continue;
     if (res.duplicate) result.duplicates++; else result.added++;
   }
+  if (bad) result.malformed = bad;     // 取り込めなかった不正な行の数（0 のときは項目を付けない）
   return result;
 }
 
@@ -493,18 +626,18 @@ function calcFee_(amountExTax, rate, rounding, taxRate) {
   if (rs === null) return { ok: false, error: '報酬率未確定' };
   var ts = scaledRate_(taxRate === undefined || taxRate === null || String(taxRate).trim() === '' ? 0.1 : taxRate);
   if (ts === null) return { ok: false, error: '消費税率が不正' };
-  var amount = Number(amountExTax);
-  if (!isFinite(amount) || amount < 0 || Math.floor(amount) !== amount) return { ok: false, error: '金額が不正（円の整数）' };
+  var amount = yen_(amountExTax);
+  if (amount === null) return { ok: false, error: YEN_ERROR };
   var mode = rounding === 'round' ? 'round' : 'floor';
   var fee = applyRate_(amount, rs, mode);
   var tax = applyRate_(fee, ts, mode);
   return { ok: true, fee: fee, tax: tax, total: fee + tax };
 }
 
-/** 入金の突合（純粋関数）。差異 = 入金額 − 請求額（税込）。0 なら入金済、それ以外は差異あり */
+/** 入金の突合（純粋関数）。差異 = 入金額 − 請求額（税込）。0 なら入金済、それ以外は差異あり。金額は 0 以上の整数（数値か数字だけの文字列） */
 function reconcile_(expected, received) {
-  var e = Number(expected), r = Number(received);
-  if (expected === '' || received === '' || expected === null || received === null || !isFinite(e) || !isFinite(r)) return { ok: false, error: '金額が不正' };
+  var e = intYen_(expected), r = intYen_(received);
+  if (e === null || r === null) return { ok: false, error: YEN_ERROR };
   var diff = r - e;
   return { ok: true, diff: diff, status: diff === 0 ? '入金済' : '差異あり' };
 }
@@ -518,8 +651,11 @@ function createFee_(p, now) {
   if (!str_(p['案件ID']).trim()) return { ok: false, error: '案件IDが必要' };
   return withLock_(function () {
     var t = mustTable_('報酬台帳');
+    for (var k = 0; k < t.rows.length; k++) {
+      if (String(t.rows[k].o['案件ID']) === String(p['案件ID']) && String(t.rows[k].o['状態']) !== '取消') return { ok: false, error: 'この案件IDの報酬は登録済み（' + t.rows[k].o['報酬ID'] + '）' };
+    }
     var o = {
-      '案件ID': p['案件ID'], '法人ID': p['法人ID'] || '', '施工パートナーID': p['施工パートナーID'] || '', '成約金額(税抜)': Number(p['成約金額']),
+      '案件ID': p['案件ID'], '法人ID': p['法人ID'] || '', '施工パートナーID': p['施工パートナーID'] || '', '成約金額(税抜)': yen_(p['成約金額']),
       '報酬率': Number(rate), '報酬額(税抜)': c.fee, '消費税': c.tax, '報酬額(税込)': c.total, '報酬発生条件': p['報酬発生条件'] || '',
       '状態': '未請求', '根拠(契約書・合意の所在)': p['根拠'] || '', 'メモ': p['メモ'] || ''
     };
@@ -529,16 +665,19 @@ function createFee_(p, now) {
   });
 }
 
-/** 入金を記録して請求額と突合する。差異があれば状態を「差異あり」にする */
+/** 入金を記録して請求額と突合する。差異があれば状態を「差異あり」にする。入金額は 1〜90億円の整数。取消の行には記録しない */
 function recordPayment_(feeId, receivedDate, receivedAmount) {
+  var amount = yen_(receivedAmount);
+  if (amount === null) return { ok: false, error: YEN_ERROR };
   return withLock_(function () {
     var t = mustTable_('報酬台帳');
     for (var i = 0; i < t.rows.length; i++) {
       if (String(t.rows[i].o['報酬ID']) !== feeId) continue;
-      var rec = reconcile_(t.rows[i].o['報酬額(税込)'], receivedAmount);
+      if (String(t.rows[i].o['状態']) === '取消') return { ok: false, error: 'cancelled' };
+      var rec = reconcile_(t.rows[i].o['報酬額(税込)'], amount);
       if (!rec.ok) return rec;
-      var vals = { '入金日': receivedDate, '入金額': Number(receivedAmount), '差異': rec.diff, '状態': rec.status };
-      Object.keys(vals).forEach(function (k) { t.sheet.getRange(t.rows[i].n, t.headers.indexOf(k) + 1).setValue(vals[k]); });
+      var vals = { '入金日': receivedDate, '入金額': amount, '差異': rec.diff, '状態': rec.status };
+      Object.keys(vals).forEach(function (k) { t.sheet.getRange(t.rows[i].n, t.headers.indexOf(k) + 1).setValue(cellFor_(k, vals[k])); });
       return { ok: true, diff: rec.diff, status: rec.status };
     }
     return { ok: false, error: 'not_found' };
@@ -548,25 +687,51 @@ function recordPayment_(feeId, receivedDate, receivedAmount) {
 // ---------- 営業経路 ----------
 
 /**
- * 送信データから営業経路を取り出す。フォームは entry に「utm_source=sales&utm_medium=email&…&ref=C-0001 | landing=…」を入れて送る。
- * 返値 {text: 'utm_source=…&utm_campaign=…&ref=C-0001', ref: 'C-0001' または ''}
+ * 送信データから営業経路を取り出す。フォームは entry に「utm_source=sales&utm_medium=email&…&ref=C-0001 | landing=… | referrer=…」を入れて送る。
+ * 解析するのは最初の区画（サイト自身が付けた URL パラメータ部）だけ。参照元（referrer=）や payload の ref は見ない。
+ * 返値 {text: 'utm_source=…&utm_campaign=…&ref=C-0001', ref: 'C-0001' または ''}。ref は「候補」であり、確定ではない
  */
 function deriveSalesRoute_(d) {
-  var entry = str_(d && d.entry, 500), parts = [], ref = '';
+  var entry = str_(d && d.entry, 500).split('|')[0], parts = [], ref = '';
   ['utm_source', 'utm_medium', 'utm_campaign', 'ref'].forEach(function (k) {
-    var m = new RegExp('(?:^|[&\\s|])' + k + '=([^&\\s|]+)').exec(entry);
+    var m = new RegExp('(?:^|[&\\s])' + k + '=([^&\\s|]+)').exec(entry);
     if (m) { parts.push(k + '=' + m[1]); if (k === 'ref') ref = m[1]; }
   });
-  if (!ref && d && COMPANY_ID_RE.test(str_(d.ref, 20))) { ref = d.ref; parts.push('ref=' + ref); }
   return { text: parts.join('&'), ref: COMPANY_ID_RE.test(ref) ? ref : '' };
 }
 
 // ---------- 写真の保存期間 ----------
 
+/** セルの値（Sheets の日時セルは Date、文字列セルは yyyy/MM/dd …）を Date にする。読めなければ null */
+function cellDate_(raw) {
+  if (Object.prototype.toString.call(raw) === '[object Date]') return isNaN(raw.getTime()) ? null : new Date(raw.getTime());
+  var dm = /(\d{4})\/(\d{1,2})\/(\d{1,2})/.exec(String(raw === undefined || raw === null ? '' : raw));
+  return dm ? new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])) - 9 * 3600e3) : null;
+}
+
+/** 削除してよい写真フォルダか：設定した PHOTO_FOLDER_ID の配下にあり、フォルダ名が案件番号と一致するときだけ（セルの書き換えで別のフォルダを消させない） */
+function isCaseFolder_(folderId, caseId) {
+  try {
+    var rootId = prop_('PHOTO_FOLDER_ID', '');
+    if (!rootId) return false;
+    var f = DriveApp.getFolderById(folderId);
+    if (f.getName() !== caseId) return false;
+    var cur = f;
+    for (var depth = 0; depth < 10; depth++) {
+      var it = cur.getParents();
+      if (!it.hasNext()) return false;
+      cur = it.next();
+      if (cur.getId() === rootId) return true;
+    }
+  } catch (e) { console.error(e); }
+  return false;
+}
+
 /**
  * 保存期間を過ぎた案件の写真フォルダを探し、dryRun が false のときだけゴミ箱に移す（既定は確認のみ）。
  * 対象：完了（completed_at）または受付日時から months か月を過ぎ、かつ終了した案件（写真報告・見送り・失注・報酬入金）。
  * months を省略すると スクリプト プロパティ PHOTO_RETENTION_MONTHS を使う。どちらも空なら何もしない（期間は要確認）。
+ * 写真フォルダが PHOTO_FOLDER_ID の配下で、名前が案件番号と一致するものだけを対象にする（それ以外は skipped に返す）
  */
 function purgeOldPhotos_(months, dryRun, now) {
   now = now || new Date();
@@ -575,47 +740,63 @@ function purgeOldPhotos_(months, dryRun, now) {
   var apply = dryRun === false;
   var t = mustTable_('案件');
   var limit = new Date(now.getTime()); limit.setMonth(limit.getMonth() - m);
-  var targets = [];
+  var targets = [], skipped = [];
   t.rows.forEach(function (r) {
     var url = String(r.o['写真フォルダ'] || '');
     var fm = /folders\/([\w-]+)/.exec(url);
     if (!fm) return;
     var closed = ['写真報告', '見送り・失注'].indexOf(String(r.o['対応状況'])) >= 0 || ['報酬入金', '失注'].indexOf(String(r.o['営業段階'])) >= 0;
     if (!closed) return;
-    var dm = /(\d{4})\/(\d{1,2})\/(\d{1,2})/.exec(String(r.o['完了（completed_at）'] || r.o['受付日時'] || ''));
-    if (!dm) return;
-    var when = new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])) - 9 * 3600e3);
-    if (when.getTime() <= limit.getTime()) targets.push({ caseId: r.o['案件番号'], folderId: fm[1], row: r.n });
+    var when = cellDate_(r.o['完了（completed_at）'] || r.o['受付日時']);
+    if (!when) return;
+    if (when.getTime() > limit.getTime()) return;
+    var caseId = String(r.o['案件番号']);
+    if (!isCaseFolder_(fm[1], caseId)) { skipped.push(caseId); return; }
+    targets.push({ caseId: caseId, folderId: fm[1], row: r.n });
   });
   if (apply) {
     var col = t.headers.indexOf('写真フォルダ') + 1;
-    targets.forEach(function (x) {
-      DriveApp.getFolderById(x.folderId).setTrashed(true);
-      t.sheet.getRange(x.row, col).setValue('(削除済み ' + dayStr_(now) + ')');
+    withLock_(function () {
+      targets.forEach(function (x) {
+        try {
+          DriveApp.getFolderById(x.folderId).setTrashed(true);
+          t.sheet.getRange(x.row, col).setValue('(削除済み ' + dayStr_(now) + ')');
+        } catch (e) { console.error(e); skipped.push(x.caseId); }
+      });
     });
   }
-  return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }) };
+  return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }), skipped: skipped };
 }
 
 /**
- * E2E テストの案件（案件番号が TEST- で始まる行）を台帳から削除し、写真フォルダをゴミ箱に移す。
+ * E2E テストの案件（案件番号が TEST- で始まり、かつメモに「E2E テスト」を含む行）を台帳から削除し、写真フォルダをゴミ箱に移す。
  * 既定（dryRun=true）は対象の確認だけ。実際に消すときだけ purgeTestCases_(false) を実行する。
- * 本番の案件（MAT-…）は対象外。
+ * 本番の案件（MAT-…）と、メモに「E2E テスト」が無い TEST- の行は対象外（skipped に返すだけで消さない）。
  */
 function purgeTestCases_(dryRun) {
   var apply = dryRun === false;
   var t = mustTable_('案件');
-  var targets = [];
+  var targets = [], skipped = [];
   t.rows.forEach(function (r) {
-    if (/^TEST-/.test(String(r.o['案件番号']))) targets.push({ caseId: String(r.o['案件番号']), n: r.n, folderId: (/folders\/([\w-]+)/.exec(String(r.o['写真フォルダ'] || '')) || [])[1] });
+    var id = String(r.o['案件番号']);
+    if (!/^TEST-/.test(id)) return;
+    if (String(r.o['メモ'] || '').indexOf('E2E テスト') < 0) { skipped.push(id); return; }
+    var folderId = (/folders\/([\w-]+)/.exec(String(r.o['写真フォルダ'] || '')) || [])[1];
+    targets.push({ caseId: id, n: r.n, folderId: folderId && isCaseFolder_(folderId, id) ? folderId : '' });
   });
   if (apply) {
-    targets.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (x) {   // 下の行から消し、行番号がずれないようにする
-      if (x.folderId) DriveApp.getFolderById(x.folderId).setTrashed(true);
-      t.sheet.deleteRow(x.n);
+    var idCol = t.headers.indexOf('案件番号') + 1;
+    withLock_(function () {
+      targets.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (x) {   // 下の行から消し、行番号がずれないようにする
+        try {
+          if (String(t.sheet.getRange(x.n, idCol).getValues()[0][0]) !== x.caseId) { skipped.push(x.caseId); return; }   // 削除の直前に行を確かめる
+          if (x.folderId) DriveApp.getFolderById(x.folderId).setTrashed(true);
+          t.sheet.deleteRow(x.n);
+        } catch (e) { console.error(e); skipped.push(x.caseId); }
+      });
     });
   }
-  return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }) };
+  return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }), skipped: skipped };
 }
 
 function doPost(e) {

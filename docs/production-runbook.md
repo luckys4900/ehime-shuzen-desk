@@ -13,12 +13,12 @@
 | G1 | 契約条件の確定（`PARTNER_READY`） | 施工パートナーとの契約条件（発注・請求・施工責任・写真報告・報酬）が書面で確定し、`harness/state.json` の `sales_foundation.PARTNER_READY` を true にできる | |
 | G2 | 運営者情報の設定 | `site.config.json` の `operator`（name / address / phone / phoneHours / email / invoiceNumber / insurance / licensePolicy）を実在の値で設定。架空の値は入れない | |
 | G3 | 個人情報の取扱いの確定 | `/privacy/` の「記載案」を、運営者・窓口・保管期間・写真の保存期間（`PHOTO_RETENTION_MONTHS`）を確定して法務確認のうえ本文化 | |
-| G4 | Apps Script のデプロイ | 下記「2. E2E」の手順1〜3まで完了（`setup()`・`setupSales()`・スクリプトプロパティ・ウェブアプリ公開） | |
+| G4 | Apps Script のデプロイ | 下記「2. E2E」の手順1〜5まで完了（`setup()`・`setupSales()`・スクリプトプロパティ・ウェブアプリ公開）。コードを更新したときは「デプロイを管理」→ 鉛筆アイコン → バージョン「新バージョン」→ デプロイ（`/exec` は古いバージョンのまま動き続けるため） | |
 | G5 | `formEndpoint` の設定 | ウェブアプリURLを `site.config.json` の `formEndpoint` に設定（**G6 に合格してから**本番ブランチへ） | |
 | G6 | E2E 合格 | 下記「2. E2E」の全項目を確認し、テスト案件を `purgeTestCases_` で削除済み。`sales_foundation.e2e_live_passed` を true に更新 | |
 | G7 | GA4（任意） | `ga4MeasurementId` を設定する場合のみ。GA4 側で `site_type` をカスタムディメンションに登録 | |
 | G8 | `PRODUCTION=1` ビルド | `PRODUCTION=1 node build.mjs` で noindex と robots.txt の Disallow が外れることを確認。ワークフローへの環境変数追加は人が行う | |
-| G9 | PR #2 のマージ | PR #2（`main-9c3jqk` → `main`）を**人が**レビューしてマージ。エージェントはマージしない | |
+| G9 | PR #2 のマージ | PR #2（`main-9c3jqk` → `main`）を**人が**レビューしてマージ。エージェントはマージしない。マージ・公開後は下記「2. E2E」の手順12（本番URLでのスモークテスト）を行う | |
 
 順序の目安：G1〜G3（事業判断）→ G4 → G6（E2E。G5 の前に、ローカルビルドまたは `e2e-live.mjs` で実施）→ G5 → G7 → G8 → G9。`main` と `main-9c3jqk` への push は GitHub Pages の公開（`.github/workflows/pages.yml`）を起動するため、G5〜G9 は最後にまとめて行います。
 
@@ -26,44 +26,53 @@
 
 ## 2. E2E の手順（テスト案件で通す）
 
-目的：フォーム → 案件番号 → スプレッドシートの行 → 通知メール → サービス区分 → 営業経路 を、実際の Google 環境で**テスト案件のみ**で確認する。テスト案件は `test: true` が付き、案件番号は `TEST-MAT-…`（本番の連番は進まない）、対応状況は「見送り・失注」、メモは「E2E テスト」、件名は `[TEST]` 付き、`ref=C-TEST` は実在の法人に紐づきません。写真は保存されます（確認のため）。
+目的：フォーム → 案件番号 → スプレッドシートの行 → 通知メール → サービス区分 → 営業経路 を、実際の Google 環境で**テスト案件のみ**で確認する。テスト案件は案件番号が `TEST-MAT-…`（本番の連番は進まない）、対応状況は「見送り・失注」、メモは「E2E テスト」、件名は `[TEST]` 付き、`ref=C-TEST` は実在の法人ではありません（テスト案件は法人に触れません）。写真は保存されます（確認のため）。
 
-テストと判定される条件（`Code.gs` の `isTestCase_`）：payload の `test` が真偽値の `true`、または会社名が `【テスト】` で始まる。文字列 `"true"` や、会社名に「テスト」を含むだけでは本番扱いです。サイトは URL に `?e2e=1` があるときだけ `test: true` を送ります。
+**テストモードの条件（`Code.gs` の `isTestCase_`）**：payload の `test` が真偽値の `true` **かつ** `e2e_token` がスクリプト プロパティ `E2E_TOKEN` と一致するときだけ。`E2E_TOKEN` は**既定で未設定＝テストモードは無効**で、未設定のあいだは `test:true` を送っても通常の案件になります。トークンが一致しない送信、会社名が `【テスト】` で始まるだけの送信は、**通常の案件として処理**され、メモに注意書き（「test フラグあり・トークン不一致…」「会社名が【テスト】だが…」）が入ります。
+
+トークンの扱い：テストの直前に推測されにくい値を作り（例：`openssl rand -hex 16`）、スクリプト プロパティ `E2E_TOKEN` に設定し、**テストが終わったらプロパティを削除**します（再び無効になります）。トークンはリポジトリ・チャット・メールの営業リンクに書かないでください。サイトは URL に `?e2e=<トークン>` があるときだけテスト送信モードになり（「テスト送信モード」の案内が出ます）、トークンの値を `e2e_token` として送ります。`?e2e=` の値が空、または無い通常のURLでは、表示も `test` の送信もされません。
 
 1. **GAS をデプロイ**：Google アカウントで https://script.google.com に新規プロジェクトを作り、`backend/google-apps-script/Code.gs` と `appsscript.json` を貼り付ける。
 2. **`setup()` を実行**：台帳スプレッドシート（案件・協力事業者）と写真フォルダが作られる。権限の確認は許可する。
 3. **`setupSales()` を実行**：法人・営業活動・報酬台帳のシートが追加され、案件に営業用の列が追加される（何度実行しても安全）。
-4. **スクリプトプロパティを設定**：`NOTIFY_EMAIL`（運営者自身のアドレス。テストでは顧客に届かない宛先にする）、必要なら `CASE_PREFIX`（既定 `MAT`）、`PHOTO_RETENTION_MONTHS`（G3 で確定した場合）。
-5. **ウェブアプリとして公開**：実行ユーザー＝自分、アクセス＝全員。URL（`https://script.google.com/macros/s/…/exec`）を控える。ブラウザで開くと `{"ok":true,...}` が表示される。
+4. **スクリプトプロパティを設定**：`NOTIFY_EMAIL`（運営者自身のアドレス。テストでは顧客に届かない宛先にする）、必要なら `CASE_PREFIX`（既定 `MAT`）、`PHOTO_RETENTION_MONTHS`（G3 で確定した場合）、`RATE_LIMIT_PER_10MIN`（10分あたりの受付上限。既定 30。超えると「busy」を返し、行も写真も作らない）。テストの直前に `E2E_TOKEN`（上記。未設定のままならテストモードは無効）。
+5. **ウェブアプリとして公開**：「デプロイ」→「新しいデプロイ」→ 種類「ウェブアプリ」、実行ユーザー＝自分、アクセス＝全員。URL（`https://script.google.com/macros/s/…/exec`）を控える。ブラウザで開くと `{"ok":true,...}` が表示される。**コードを更新したあとは**「デプロイを管理」→ 既存のデプロイの鉛筆アイコン →「バージョン：新バージョン」→「デプロイ」。これを忘れると `/exec` は古いコードのまま動く。
 6. **本番公開用のブランチには `formEndpoint` を入れない**。次のどちらかで確認する。
    - 6a. `e2e-live.mjs` で直接（推奨・最初に実施）
    - 6b. ローカルビルドでブラウザ確認：`SITE_CONFIG_OVERRIDE='{"formEndpoint":"<URL>"}' OUT_DIR=/tmp/e2e-dist node build.mjs` →  `node -e "import('./scripts/serve.mjs').then(m=>m.serve(4173,'/tmp/e2e-dist/'))"`（`site.config.json` は書き換えない）。非本番ブランチ（`main` / `main-9c3jqk` 以外）に `formEndpoint` を入れて push する場合も、Pages は起動しないが、確認後に必ず戻す。
 7. **スクリプトで送信**（2事業×1件のテスト案件）：
 
    ```bash
-   E2E_CONFIRM=yes ENDPOINT='https://script.google.com/macros/s/…/exec' node scripts/e2e-live.mjs
+   E2E_CONFIRM=yes E2E_TOKEN='<スクリプト プロパティの E2E_TOKEN と同じ値>' ENDPOINT='https://script.google.com/macros/s/…/exec' node scripts/e2e-live.mjs
    ```
 
-   `E2E_CONFIRM=yes` が無いと送信せず終了します。`ok:true`・`TEST-` 形式の案件番号・事業区分の応答を自動で確認し、失敗すると終了コード 1 になります。
+   `E2E_CONFIRM=yes`・`E2E_TOKEN`・`ENDPOINT`（`https://script.google.com/macros/s/…/exec` の形だけ）のどれかが欠けると送信せず終了します（終了コード 2）。`ok:true`・`TEST-` 形式の案件番号・事業区分の応答を自動で確認し、失敗すると終了コード 1 になります。
 8. **ブラウザで確認**（6b のローカルサイト、または G5 前の確認用環境）：
 
    ```
-   /repair/?e2e=1&utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref=C-TEST
+   /repair/?e2e=<E2E_TOKEN>&utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref=C-TEST
    ```
 
-   「テスト送信モード」の表示が送信ボタンの上に出ること、写真付きで送信して `TEST-` の案件番号が表示されることを確認。`/sale-support/?e2e=1&…` も同様に。`?e2e=1` が無い通常のURLでは表示も `test` の送信もされません。
+   **営業メールのテンプレートや顧客向けのリンクに `?e2e=` を絶対に付けない**こと（このURLは運営者の確認専用で、共有しない）。会社名は必ず `【テスト】` で始め、架空の値だけを入れる。「テスト送信モード」の表示が送信ボタンの上に出ること、写真付きで送信して `TEST-` の案件番号が表示されることを確認。`/sale-support/?e2e=<E2E_TOKEN>&…` も同様に。`?e2e=` が無い（または値が空の）通常のURLでは表示も `test` の送信もされません。トークンを間違えると、通常の案件として記録される（`MAT-…`・メモに注意書き）ので、その行は手で削除する。
 9. **各項目を確認する**（チェックリスト）：
    - [ ] 「案件」シートに行がある（案件番号が `TEST-MAT-yyyymmdd-nnn`、会社名が `【テスト】…`）
    - [ ] サービス区分：`repair_desk` / `sale_support` が事業ごとに正しい（サービス列も一致）
    - [ ] 対応状況＝見送り・失注、メモ＝E2E テスト、写真枚数＝1（ブラウザは送った枚数）
    - [ ] 営業経路＝`utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref=C-TEST`、流入元にも同じ値がある
-   - [ ] 法人ID は空（法人台帳の営業段階は変わらない）
+   - [ ] 法人ID は空、法人ID(候補・要確認) も空（法人台帳の営業段階は変わらない）
+   - [ ] **電話番号が `0000000000` のまま**（先頭の 0 が消えて `0` になっていない。セルに文字列として入っている）。郵便番号・法人番号など先頭が 0 の数字も同様
+   - [ ] **受付日時が日時として入っている**（Sheets が日時に変換する。`purgeOldPhotos_` は日時セルを前提に動く）
+   - [ ] セルに数式として解釈された値（`=…`）が無い。テスト用に会社名を `=1+1` にした送信が、文字列 `=1+1` のまま入る（数式として計算されない）
+   - [ ] 写真が JPEG/PNG/WebP/HEIC/HEIF 以外（PDF・SVG・GIF）のときは保存されず、案件は受け付けられる（写真枚数が減る）
+   - [ ] 通知メールが失敗した場合（送信上限など）でも、顧客の画面は成功になり、メモに「通知失敗」が入る（実環境での確認は任意：`NOTIFY_EMAIL` を一時的に不正にしても `MailApp` は例外にならないことが多い）
    - [ ] ドライブの写真フォルダ（`TEST-MAT-…`）に写真がある
    - [ ] 通知メールが届き、件名が `[TEST]【案件相談｜…】TEST-MAT-…` で始まる
    - [ ] 本番の連番（`MAT-…` の行・`SEQ_MAT_…`）が進んでいない
    - [ ] ブラウザの完了画面に同じ案件番号が表示された
-10. **テスト案件を削除**：Apps Script のエディタで `purgeTestCases_()`（既定は dryRun。対象の案件番号が一覧される）を実行し、対象が TEST- だけであることを確認してから `purgeTestCases_(false)` を実行（行を削除し、写真フォルダをゴミ箱へ）。本番の `MAT-` 行は対象外。
-11. 合格したら `harness/state.json` の `sales_foundation.e2e_live_passed` を true にし、G6 の承認を記録する。
+10. **ref 紐づけの確認（候補の列）**：台帳の「法人」シートに架空の法人（例：法人名 `【テスト】E2E法人`）を `addCompany_({法人名:'【テスト】E2E法人'})` で作る。**テストモード無し**（`?e2e=` 無し）で `/repair/?utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref=<その法人ID>` から会社名 `【テスト】…` の案件を1件送る。案件行の `法人ID(候補・要確認)` に法人IDが入り、メモに「ref一致：要確認」、`法人ID` 列は空のまま、法人シートの営業段階は**変わらない**ことを確認する。確認後、その案件行と架空の法人行を**手で削除**する（この案件は `TEST-` ではないので `purgeTestCases_` の対象外。写真フォルダがあればゴミ箱へ）。
+11. **テスト案件を削除**：Apps Script のエディタで `purgeTestCases_()`（既定は dryRun。対象の案件番号が一覧される）を実行し、対象が TEST- だけであることを確認してから `purgeTestCases_(false)` を実行（行を削除し、写真フォルダをゴミ箱へ）。対象は「案件番号が `TEST-` で始まり、**かつ**メモに `E2E テスト` を含む行」だけです。メモが違う `TEST-` の行は `skipped` に返されるだけで消えません（手で確認して削除）。本番の `MAT-` 行は対象外。**終わったらスクリプト プロパティ `E2E_TOKEN` を削除する**。
+12. **本番URLでのスモークテスト（G5・G9 の後）**：公開した本番サイトのフォームから、**通常の案件として**会社名 `【テスト】公開確認` の案件を1件送る（`?e2e=` は付けない＝`MAT-…` で記録される）。案件行・通知メール・完了画面の案件番号が揃うことを確認し、**その行と写真フォルダを手で削除**する（本番の連番は1つ進む）。台帳に残すと営業の集計が汚れる。
+13. 合格したら `harness/state.json` の `sales_foundation.e2e_live_passed` を true にし、G6 の承認を記録する。
 
 ---
 
@@ -76,6 +85,7 @@
 | 検索に載せたくない（公開直後の不備） | `PRODUCTION=1` を外して再ビルド（noindex と Disallow が戻る） |
 | Apps Script を差し替えたい | 「デプロイを管理」で旧バージョンに戻す。`Code.gs` の変更は列を追加するだけで既存列の位置は変えないため、台帳はそのまま使える |
 | 台帳に誤って本番外の行が入った | テスト案件は `purgeTestCases_`。それ以外の行は手動で削除（連番は戻らない） |
+| 短時間にスパムが届く／通知メールの上限に達した | `RATE_LIMIT_PER_10MIN` を下げる（受付は「busy」で止まり、行・写真・メールを作らない）。通知メールの失敗は受付に影響せず、案件のメモに「通知失敗」が入る（台帳を直接確認する） |
 | 写真を誤って保存した | 該当の案件フォルダを削除。保存期間の整理は `purgeOldPhotos_(months, false)`（既定は確認のみ） |
 | 通知メールの宛先を間違えた | スクリプトプロパティ `NOTIFY_EMAIL` を修正（再デプロイ不要） |
 
@@ -148,7 +158,7 @@
 
 ## 6. 補足：テスト案件の安全策（STEP 6）
 
-- `Code.gs`：`isTestCase_`（`test === true` または会社名が `【テスト】` で始まる）。テストは `TEST-<接頭辞>-yyyymmdd-nnn`（別の連番）、対応状況＝見送り・失注、メモ＝E2E テスト、件名 `[TEST]`、法人ID は紐づけない（営業台帳に触れない）。行と写真は保存する。`purgeTestCases_(dryRun=true)` で削除（既定は確認のみ）。
-- `src/assets/main.js`：URL に `?e2e=1` があるときだけ `test: true` を付け、送信ボタンの上に「テスト送信モード」を表示する。
-- `scripts/e2e-live.mjs`：`E2E_CONFIRM=yes` と `ENDPOINT` が必要。2事業（repair_desk / sale_support）のテスト案件を送り、結果と手動確認のチェックリストを出力する。
-- 検証：`node scripts/test-backend.mjs`（32 件）、`node scripts/qa.mjs`（118 件。うち 2 件は `?e2e=1` の追加確認）。
+- `Code.gs`：`isTestCase_`（`test === true` かつ `e2e_token` がスクリプト プロパティ `E2E_TOKEN` と一致。未設定ならテストモード無効）。テストは `TEST-<接頭辞>-yyyymmdd-nnn`（別の連番）、対応状況＝見送り・失注、メモ＝E2E テスト、件名 `[TEST]`、法人ID は紐づけない（営業台帳に触れない）。行と写真は保存する。トークン不一致・会社名が `【テスト】` だけの送信は通常の案件で、メモに注意書き。`purgeTestCases_(dryRun=true)`：`TEST-` かつメモ `E2E テスト` の行だけが対象（既定は確認のみ）。写真フォルダは `PHOTO_FOLDER_ID` の配下で名前が案件番号と一致するものだけをゴミ箱へ。
+- `src/assets/main.js`：URL に `?e2e=<トークン>` があるときだけ `test: true` と `e2e_token` を付け、送信ボタンの上に「テスト送信モード」を表示する。
+- `scripts/e2e-live.mjs`：`E2E_CONFIRM=yes`・`E2E_TOKEN`・`ENDPOINT`（script.google.com の `/exec` URL）が必要。2事業（repair_desk / sale_support）のテスト案件を送り、結果と手動確認のチェックリストを出力する。
+- 検証：`node scripts/test-backend.mjs`（51 件）、`node scripts/qa.mjs`（e2e の確認 4 件を含む。120 件）。
