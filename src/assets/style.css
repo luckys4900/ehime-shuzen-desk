@@ -974,3 +974,4 @@ body.nav-open.theme-repair.page-home .site-header.is-over :focus-visible { outli
   .mobile-cta .btn:focus-visible { outline: 3px solid #fff; outline-offset: -4px; }
   .mobile-cta .btn--tel:focus-visible { outline-color: var(--green); } /* 白地のボタンでは白いリングが見えない */
 }
+.e2e-note { color: var(--ink); background: #fff7e0; border: 1px solid #e0c36a; padding: 8px 12px; margin: 16px 0 0; }

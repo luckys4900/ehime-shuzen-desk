@@ -13,6 +13,7 @@ export function makeEnv(opts = {}) {
   const mkSheet = (n) => ({
     appendRow: (r) => { if (hdr[n] === undefined) hdr[n] = r.slice(); else rows[n].push(r); },
     setFrozenRows() {},
+    deleteRow: (r) => { rows[n].splice(r - 2, 1); },
     getLastColumn: () => (hdr[n] || []).length,
     getDataRange: () => ({ getValues: () => [hdr[n]].concat(rows[n]) }),
     getRange: (r, c, nr = 1, nc = 1) => ({
@@ -337,6 +338,55 @@ t('purgeOldPhotos_ is a dry run by default; only closed, old cases are trashed w
   assert.equal(real.dryRun, false); assert.equal(trashed.length, 1);
   assert.match(rows['案件'][0][h.indexOf('写真フォルダ')], /^\(削除済み/);
   assert.equal(J(env.purgeOldPhotos_(24, false)).count, 0);
+});
+t('test submissions (test:true or 【テスト】 company) get TEST- numbers, 見送り・失注, E2E memo, [TEST] subject; real numbering does not move', () => {
+  const { env, post, rows, files, mails, props, col } = fresh();
+  const a = post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });
+  assert.match(a.caseId, /^MAT-\d{8}-001$/);
+  const t1 = post({ ...base, test: true, business_line: 'repair_desk', entry: 'utm_source=sales&ref=C-TEST', photos: [{ name: 'a.jpg', dataUrl: png }] });
+  assert.match(t1.caseId, /^TEST-MAT-\d{8}-001$/);
+  const t2 = post({ ...base, company: '【テスト】松山管理' });
+  assert.match(t2.caseId, /^TEST-MAT-\d{8}-002$/);
+  const b = post({ ...base });
+  assert.match(b.caseId, /^MAT-\d{8}-002$/);                       // 本番の連番は TEST で進まない
+  const rt = rows['案件'][1];
+  assert.equal(col(rt, '案件番号'), t1.caseId); assert.equal(col(rt, '対応状況'), '見送り・失注'); assert.equal(col(rt, 'メモ'), 'E2E テスト');
+  assert.equal(col(rt, '営業経路'), 'utm_source=sales&ref=C-TEST'); assert.equal(col(rt, 'サービス区分'), 'repair_desk'); assert.equal(col(rt, '写真枚数'), 1);
+  assert.equal(col(rows['案件'][0], '対応状況'), '案件受付'); assert.equal(col(rows['案件'][0], 'メモ'), '');
+  assert.equal(files.length, 2); assert.equal(files[1].folder, t1.caseId);             // 写真は TEST 案件でも保存する
+  assert.match(mails[1].subject, /^\[TEST\]【案件相談｜愛媛修繕デスク】TEST-MAT-/); assert.match(mails[2].subject, /^\[TEST\]/);
+  assert.ok(!/^\[TEST\]/.test(mails[0].subject) && !/^\[TEST\]/.test(mails[3].subject));
+  assert.ok(Object.keys(props).includes('SEQ_TEST-MAT_' + t1.caseId.split('-')[2]));
+});
+t('test flag must be strictly true; a string "true" or a company merely containing テスト is a real case', () => {
+  const { post, rows, col } = fresh();
+  assert.match(post({ ...base, test: 'true' }).caseId, /^MAT-/);
+  assert.match(post({ ...base, test: 1 }).caseId, /^MAT-/);
+  assert.match(post({ ...base, company: 'テスト不動産' }).caseId, /^MAT-/);
+  assert.equal(col(rows['案件'][0], '対応状況'), '案件受付');
+});
+t('a test case with ref=C-xxxx does not link or advance the real company', () => {
+  const { env, post, rows, col } = fresh();
+  env.addCompany_({ 法人名: 'テスト不動産株式会社' });
+  post({ ...base, test: true, entry: 'utm_source=sales&ref=C-0001' });
+  assert.equal(col(rows['案件'][0], '法人ID'), ''); assert.equal(col(rows['案件'][0], '営業経路'), 'utm_source=sales&ref=C-0001');
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('営業段階')], '未接触');
+});
+t('purgeTestCases_ is a dry run by default; removes only TEST- rows (bottom-up) and trashes their photo folders', () => {
+  const { env, post, rows, trashed } = fresh();
+  post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });
+  post({ ...base, test: true, photos: [{ name: 'a.jpg', dataUrl: png }] });
+  post({ ...base });
+  post({ ...base, test: true });
+  const keep = rows['案件'].filter((r) => !/^TEST-/.test(r[1])).map((r) => r[1]);
+  const dry = J(env.purgeTestCases_());
+  assert.equal(dry.dryRun, true); assert.equal(dry.count, 2); assert.equal(rows['案件'].length, 4); assert.equal(trashed.length, 0);
+  assert.equal(J(env.purgeTestCases_(true)).dryRun, true); assert.equal(rows['案件'].length, 4);
+  const real = J(env.purgeTestCases_(false));
+  assert.equal(real.dryRun, false); assert.equal(real.count, 2);
+  assert.deepEqual(rows['案件'].map((r) => r[1]), keep);
+  assert.equal(trashed.length, 1);                              // 写真つきの TEST 案件1件のフォルダだけ
+  assert.equal(J(env.purgeTestCases_(false)).count, 0);
 });
 console.log(`backend tests passed: ${passed}`);
 }

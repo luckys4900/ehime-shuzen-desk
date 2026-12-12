@@ -164,6 +164,11 @@ function notify_(subject, lines) {
   return true;
 }
 
+/** テスト送信か：payload の test が true、または会社名が【テスト】で始まる。本番の案件番号・営業台帳・顧客に影響させないための目印 */
+function isTestCase_(d) {
+  return !!d && (d.test === true || /^【テスト】/.test(str_(d.company, 200).trim()));
+}
+
 function handleCase_(d, now) {
   var errors = validateCase_(d);
   if (errors.length) return { ok: false, error: 'invalid', fields: errors };
@@ -172,11 +177,13 @@ function handleCase_(d, now) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   var caseId;
-  try { caseId = nextId_(prop_('CASE_PREFIX', 'MAT'), now); } finally { lock.releaseLock(); }
+  var isTest = isTestCase_(d);
+  // テストは「TEST-」付きの別番号にして、本番の連番を進めない
+  try { caseId = nextId_((isTest ? 'TEST-' : '') + prop_('CASE_PREFIX', 'MAT'), now); } finally { lock.releaseLock(); }
   var photos = savePhotos_(caseId, d.photos);
   var route = deriveSalesRoute_(d);
   var houjinId = '';
-  try { houjinId = route.ref && findCompanyById_(route.ref) ? route.ref : ''; } catch (e2) { console.error(e2); }
+  if (!isTest) { try { houjinId = route.ref && findCompanyById_(route.ref) ? route.ref : ''; } catch (e2) { console.error(e2); } }  // テストでは営業台帳の法人に触れない
   var services = list_(d.services).join('、');
   var v = {
     '受付日時': Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), '案件番号': caseId, 'サービス': lineName, 'サービス区分': line,
@@ -184,7 +191,7 @@ function handleCase_(d, now) {
     '物件エリア': str_(d.area, 50), '物件住所': str_(d.address, 300), '物件・建物種別': str_(d.ptype, 30), '使用状況': str_(d.occupancy, 30),
     '売却工程': str_(d.status, 30), '物件の状況': list_(d.features).join('、'), '緊急度': str_(d.urgency, 50), '普段の施工会社で対応できない理由': list_(d.reason).join('、'),
     '希望時期': str_(d.timing, 30), '相談内容': services, '補足説明': str_(d.note, 3000), '写真枚数': photos.count, '写真フォルダ': photos.url,
-    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': '案件受付',
+    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': isTest ? '見送り・失注' : '案件受付', 'メモ': isTest ? 'E2E テスト' : '',
     '法人ID': houjinId, '営業段階': '案件相談', '営業経路': route.text
   };
   var row = CASE_HEADERS.map(function (h) { return v[h] === undefined ? '' : v[h]; });
@@ -194,7 +201,7 @@ function handleCase_(d, now) {
   // 入力のあった項目だけを載せる（サービスごとに質問が異なるため）
   CASE_HEADERS.slice(0, CASE_HEADERS.indexOf('対応状況')).forEach(function (h) { if (['受付日時', 'サービス区分', '写真フォルダ'].indexOf(h) < 0 && v[h] !== '' && v[h] !== undefined) lines.push(h + '：' + v[h]); });
   lines.push('写真フォルダ：' + (photos.url || '－'), '', '台帳：https://docs.google.com/spreadsheets/d/' + prop_('SHEET_ID') + '/edit');
-  notify_('【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
+  notify_((isTest ? '[TEST]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
   return { ok: true, caseId: caseId };
 }
 
@@ -585,6 +592,27 @@ function purgeOldPhotos_(months, dryRun, now) {
     targets.forEach(function (x) {
       DriveApp.getFolderById(x.folderId).setTrashed(true);
       t.sheet.getRange(x.row, col).setValue('(削除済み ' + dayStr_(now) + ')');
+    });
+  }
+  return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }) };
+}
+
+/**
+ * E2E テストの案件（案件番号が TEST- で始まる行）を台帳から削除し、写真フォルダをゴミ箱に移す。
+ * 既定（dryRun=true）は対象の確認だけ。実際に消すときだけ purgeTestCases_(false) を実行する。
+ * 本番の案件（MAT-…）は対象外。
+ */
+function purgeTestCases_(dryRun) {
+  var apply = dryRun === false;
+  var t = mustTable_('案件');
+  var targets = [];
+  t.rows.forEach(function (r) {
+    if (/^TEST-/.test(String(r.o['案件番号']))) targets.push({ caseId: String(r.o['案件番号']), n: r.n, folderId: (/folders\/([\w-]+)/.exec(String(r.o['写真フォルダ'] || '')) || [])[1] });
+  });
+  if (apply) {
+    targets.slice().sort(function (a, b) { return b.n - a.n; }).forEach(function (x) {   // 下の行から消し、行番号がずれないようにする
+      if (x.folderId) DriveApp.getFolderById(x.folderId).setTrashed(true);
+      t.sheet.deleteRow(x.n);
     });
   }
   return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }) };

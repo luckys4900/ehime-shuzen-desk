@@ -281,7 +281,7 @@ for (const ev of ['hero_cta_click', 'form_start', 'service_select', 'photo_uploa
 
 // ---- 本番接続（送信先を差し替え）：保存先へ届く内容・案件番号・失敗時の扱い ----
 // site: 'sale'（売却前おまかせデスク）または 'repair'（愛媛修繕デスク）。どちらも同じフォームのエンジンと送信先を使う
-async function caseSend(handler, site = 'sale') {
+async function caseSend(handler, site = 'sale', e2e = false) {
   const p2 = await ctx.newPage();
   await p2.addInitScript((u) => { window.EHIME_FORM_ENDPOINT = u; try { localStorage.clear(); } catch (e) {} }, BASE + '__qa_endpoint');
   const bodies = [];
@@ -290,7 +290,7 @@ async function caseSend(handler, site = 'sale') {
   await p2.addInitScript(() => document.addEventListener('osd:track', (e) => window.__qaEv(e.detail.name + '|' + e.detail.params.site_type)));
   await p2.route('**/__qa_endpoint', async (route) => { bodies.push(route.request().postData() || ''); await handler(route); });
   if (site === 'sale') {
-    await p2.goto(SALE + '?utm_source=qa&utm_campaign=sales-test', { waitUntil: 'networkidle' });
+    await p2.goto(SALE + '?utm_source=qa&utm_campaign=sales-test' + (e2e ? '&e2e=1' : ''), { waitUntil: 'networkidle' });
     await p2.click('.hero a[data-track="hero_cta_click"]');
     await p2.locator('label.choice:has(input[name="status"][value="媒介中"])').click();
     await p2.locator('label.choice:has(input[value="空室清掃"])').click();
@@ -318,8 +318,10 @@ async function caseSend(handler, site = 'sale') {
   const btn = p2.locator('#case-form button[type="submit"]');
   await btn.click(); await btn.click({ force: true }).catch(() => {});
   await p2.waitForTimeout(900);
+  const e2eNotice = await p2.evaluate(() => { const n = document.querySelector('.e2e-note'); const b = document.querySelector('#case-form button[type="submit"]'); return n ? n.textContent + '|' + (n.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 'before-submit' : 'after') : ''; });
   const out = await p2.evaluate((line) => ({ done: !document.getElementById('case-done').hidden, id: document.getElementById('case-id').textContent, err: document.querySelector('[data-status-for="case-form"]').hidden ? '' : document.querySelector('[data-status-for="case-form"]').textContent, draft: (() => { try { return localStorage.getItem('osd-case-draft-v1-' + line); } catch (e) { return 'x'; } })(), thumbs: document.querySelectorAll('.js-thumbs li').length, disabled: document.querySelector('#case-form button[type="submit"]').disabled }), site === 'sale' ? 'sale_support' : 'repair_desk');
   await p2.close();
+  out.e2eNotice = e2eNotice;
   return { out, bodies, evs };
 }
 const live = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'MAT-20261005-007' }) }));
@@ -335,6 +337,13 @@ if (live.bodies.length !== 1) fail('live send count ' + live.bodies.length); els
 }
 if (!live.out.done || live.out.id !== 'MAT-20261005-007') fail('case number not shown: ' + JSON.stringify(live.out)); else ok('case number from backend shown after submit');
 if (live.out.draft) fail('draft not cleared after successful send'); else ok('draft cleared after successful send');
+{
+  // ?e2e=1 のときだけテスト送信モード（案内表示と payload.test=true）。通常の送信には test を付けない
+  if ('test' in JSON.parse(live.bodies[0] || '{}') || live.out.e2eNotice) fail('normal visit shows e2e notice or sends test: ' + live.out.e2eNotice); else ok('e2e: normal visit has no test notice and payload has no test flag');
+  const e2e = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'TEST-MAT-20261005-001' }) }), 'sale', true);
+  const ej = JSON.parse(e2e.bodies[0] || '{}');
+  if (ej.test !== true || !/^テスト送信モード/.test(e2e.out.e2eNotice) || !/before-submit$/.test(e2e.out.e2eNotice)) fail('e2e mode: ' + JSON.stringify({ t: ej.test, n: e2e.out.e2eNotice })); else ok('e2e: ?e2e=1 shows テスト送信モード notice above the submit button and sends test:true');
+}
 const l500 = await caseSend((route) => route.fulfill({ status: 500, body: 'x' }));
 if (l500.out.done || !/送信できませんでした/.test(l500.out.err) || l500.out.thumbs !== 2 || l500.out.disabled) fail('server error handling: ' + JSON.stringify(l500.out)); else ok('server error: message shown, photos kept, button re-enabled');
 const lbad = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'invalid' }) }));

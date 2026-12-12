@@ -85,10 +85,10 @@
     "state": "open",
     "mergeable_state": "clean",
     "base": "main @ 9271f785db569f78af18a2caab0fd34762ad3820",
-    "head_checked": "f6788752e646fb75b4039d154fb77079f5a36370",
+    "head_checked": "40d211866f6a57b2baeacf14dee2eb8b5341f8ce",
     "audited_code": "9a4506a (post-audit diff = docs/screenshots/harness only)",
-    "changed_files": 75,
-    "ci": "Build, deploy and verify (GitHub Pages): success on head (run 37411693721, workflow_dispatch: the push-triggered run for the head was lost when the push reported a ref-lock error)",
+    "changed_files": 79,
+    "ci": "Build, deploy and verify (GitHub Pages): deploy and verify both succeeded on head 40d2118",
     "required_checks": "none configured on main",
     "qa": "116 pass / 0 fail (local, head)",
     "backend_tests": "14 pass",
@@ -121,5 +121,16 @@
       "取引モデル 未確定",
       "受付目安 未確定"
     ]
+  },
+  "sales_foundation": {
+    "branch": "sales-foundation",
+    "status": "BUILD_READY in progress",
+    "base": "main-9c3jqk @ 40d211866f6a57b2baeacf14dee2eb8b5341f8ce (PR #2 head)",
+    "PARTNER_READY": false,
+    "SALES_READY": false,
+    "FIRST_DEAL_WON": false,
+    "REVENUE_VALIDATED": false,
+    "step6": "production preparation: test-case safety (TEST- numbering, ?e2e=1), scripts/e2e-live.mjs, docs/production-runbook.md",
+    "e2e_live_passed": false
   }
 }

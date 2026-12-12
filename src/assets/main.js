@@ -444,6 +444,18 @@
     var done = document.getElementById('case-done');
     var current = 1;
     var started = false;
+    /* 結合テスト用：URL に ?e2e=1 があるときだけテスト送信モード（通常の来訪者には出ない・送られない） */
+    var E2E = false;
+    try { E2E = new URLSearchParams(location.search).get('e2e') === '1'; } catch (e) { E2E = false; }
+    if (E2E) {
+      var e2eNav = form.querySelector('button[type="submit"]').parentNode;   // 送信ボタンの行の直前に出す
+      var e2eNote = document.createElement('p');
+      e2eNote.className = 'form-note e2e-note'; e2eNote.setAttribute('role', 'note');
+      var e2eHead = document.createElement('strong'); e2eHead.textContent = 'テスト送信モード';
+      e2eNote.appendChild(e2eHead);
+      e2eNote.appendChild(document.createTextNode('：この送信は、案件番号に TEST- が付くテスト案件として記録されます。'));
+      e2eNav.parentNode.insertBefore(e2eNote, e2eNav);
+    }
     var photos = [];   // { file, name, dataUrl(縮小後), w, h }
 
     function storage() { try { return window.localStorage; } catch (e) { return null; } }
@@ -719,6 +731,7 @@
       payload.entry = ENTRY;
       payload.offer = OFFER;
       payload.page = location.href;
+      if (E2E) payload.test = true;   // URL に ?e2e=1 があるときだけ：Apps Script 側で TEST- 番号・[TEST] 件名になる
       payload.photos = photos.map(function (p) { return { name: p.name, dataUrl: p.dataUrl }; });
       delete payload.website;
       if (!ENDPOINT) {
