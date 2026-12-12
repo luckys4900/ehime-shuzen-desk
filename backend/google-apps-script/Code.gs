@@ -74,8 +74,11 @@ var PUBLIC_TEXT_COLUMNS = ['会社名', 'ご担当者名', 'メールアドレ�
   '普段の施工会社で対応できない理由', '希望時期', '相談内容', '補足説明', '相談の種類', '流入元', '入口コピー', '送信元ページ', '営業経路',
   '会社名・屋号', '所在地', '対応できる作業', '保有している許可・資格', '対応可能なエリア', 'その他'];
 /** Sheets が文字列以外（数式・数値・日付・時刻・割合・真偽値）や別の値に変えうる、または先頭の空白が意味を持つ値か */
+var MONTH_RE_ = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+// 英語の月名を使った日付らしい値（Jan 2・2 Jan・March 2027・Jan 2, 2027 など）。Sheets が日付に変えうる
+var ENGLISH_DATE_RE_ = new RegExp('^\\s*(?:' + MONTH_RE_ + '\\.?\\s+\\d{1,4}(?:\\s*,?\\s*\\d{1,4})?|\\d{1,2}(?:st|nd|rd|th)?\\s+' + MONTH_RE_ + '\\.?(?:\\s*,?\\s*\\d{1,4})?)\\s*$', 'i');
 function textCoercible_(v) {
-  return /^[\s'=+\-@.,:\/%$¥￥＝＋－＠０-９\d]/.test(v) || /^(true|false)$/i.test(v.trim());
+  return ENGLISH_DATE_RE_.test(v) || /^[\s'=+\-@.,:\/%$¥￥＝＋－＠０-９\d]/.test(v) || /^(true|false)$/i.test(v.trim());
 }
 function cellFor_(header, v) {
   if (typeof v === 'string' && v !== '') {
@@ -230,6 +233,19 @@ function hashKey_(s) {
   for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = (a * 33 ^ c) >>> 0; b = (b * 31 + c) >>> 0; }
   return a.toString(36) + b.toString(36);
 }
+/** 運営者への上限通知は、枠（bucket）ごとに1日あたり RATE_ALERT_MAX_PER_DAY 通まで（既定 6）。MailApp の1日の送信上限を使い切らないため。日付つきの件数をスクリプト プロパティに持つ */
+function alertBudget_(now, bucket) {
+  try {
+    var max = limitFromProp_('RATE_ALERT_MAX_PER_DAY', 6);
+    var day = Utilities.formatDate(now, TZ, 'yyyyMMdd');
+    var key = 'RATE_ALERT_COUNT_' + bucket;
+    var cur = String(prop_(key, '')).split(':');
+    var n = cur[0] === day ? Number(cur[1]) || 0 : 0;
+    if (n >= max) return false;
+    props_().setProperty(key, day + ':' + (n + 1));
+    return true;
+  } catch (e) { console.error(e); return true; }
+}
 function rateCheck_(now, bucket, email) {
   var limit = bucket === 'partner' ? limitFromProp_('RATE_LIMIT_PARTNER_PER_10MIN', 10) : limitFromProp_('RATE_LIMIT_PER_10MIN', 30);
   var emailLimit = limitFromProp_('RATE_LIMIT_EMAIL_PER_10MIN', 5);
@@ -243,7 +259,7 @@ function rateCheck_(now, bucket, email) {
       var alert = null;
       if (!cache.get(akey)) {
         cache.put(akey, '1', 660);
-        alert = { bucket: bucket, count: n, limit: limit, windowStart: Utilities.formatDate(new Date(win * 600000), TZ, 'yyyy/MM/dd HH:mm') };
+        if (alertBudget_(now, bucket)) alert = { bucket: bucket, count: n, limit: limit, windowStart: Utilities.formatDate(new Date(win * 600000), TZ, 'yyyy/MM/dd HH:mm') };
       }
       return { ok: false, alert: alert };
     }
@@ -300,7 +316,7 @@ function appendCaseMemo_(caseId, text) {
 
 /** 送信元ページの URL。万一クライアントが e2e トークンを含めて送っても、台帳・通知メールには残さない */
 function pageUrl_(v) {
-  return str_(v, 600).replace(/([?&])e2e=[^&#]*(&|(?=#)|$)/, function (m, a, b) { return b === '&' ? a : ''; }).replace(/\?(?=#|$)/, '').slice(0, 300);
+  return str_(v, 600).replace(/([?&])e2e(?:=[^&#]*)?(?=&|#|$)/g, '$1').replace(/([?&])&+/g, '$1').replace(/[?&]+(?=#|$)/, '').slice(0, 300);
 }
 
 function handleCase_(d, now) {

@@ -266,7 +266,7 @@ const GA = CONFIG.ga4MeasurementId ? `<script async src="https://www.googletagma
 // ?e2e=<トークン> は、他のスクリプト（GA4 の config を含む）が URL を読む前に、メモリへ移して表示中の URL から取り除く（他のパラメータ・ハッシュは残す）
 const E2E_STRIP = `<script>(function(){try{var u=new URL(location.href),t=u.searchParams.get('e2e');if(t===null)return;window.__osdE2E=t.slice(0,200);u.searchParams.delete('e2e');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch(e){}})();</script>
 `;
-const RUNTIME_CONFIG = E2E_STRIP + `<script>window.OSD_CONFIG=${JSON.stringify({ formEndpoint: CONFIG.formEndpoint || null, casePrefix: CONFIG.casePrefix || 'MAT', phone: OP.phone || null, email: OP.email || null })};</script>`;
+const RUNTIME_CONFIG = E2E_STRIP + `<script>window.OSD_CONFIG=${JSON.stringify({ formEndpoint: CONFIG.formEndpoint || null, casePrefix: CONFIG.casePrefix || 'MAT', phone: OP.phone || null, email: OP.email || null }).replace(/</g, '\\u003c')};</script>`;
 
 // 静的アセットの内容ハッシュ（先頭8文字）をクエリに付け、更新時にキャッシュされた古い CSS/JS を使わせない
 const ASSET_V = Object.fromEntries(['style.css', 'main.js'].map((f) => [f, sha1(join(SRC, 'assets', f)).slice(0, 8)]));
@@ -393,8 +393,8 @@ for (const r of redirects) {
   const to = `../${r.to}`;
   // 旧問い合わせページの ?type=kanri 等は、愛媛修繕デスクのフォームの業種の初期選択（?seg=）に引き継ぐ
   const js = r.keepType
-    ? `var q=new URLSearchParams(location.search),t=q.get('type');q.delete('type');if(t)q.set('seg',t);var s=q.toString();location.replace(${JSON.stringify(to)}.replace('#form','')+(s?'?'+s:'')+(location.hash||'#form'));`
-    : `location.replace(${JSON.stringify(to)}+location.search+location.hash);`;
+    ? `var q=new URLSearchParams(location.search),t=q.get('type');q.delete('type');if(t)q.set('seg',t);var s=q.toString();location.replace(${JSON.stringify(to).replace(/</g, '\\u003c')}.replace('#form','')+(s?'?'+s:'')+(location.hash||'#form'));`
+    : `location.replace(${JSON.stringify(to).replace(/</g, '\\u003c')}+location.search+location.hash);`;
   writeFileSync(join(DIST, r.slug, 'index.html'), `<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="robots" content="noindex">
 <title>このページは移動しました</title><link rel="canonical" href="${SITE_URL}${r.to}">

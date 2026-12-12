@@ -25,6 +25,7 @@ export function makeEnv(opts = {}) {
     if (/^(true|false)$/i.test(x.trim())) return x.trim().toLowerCase() === 'true';                                          // 真偽値
     if (/^\s*[=+\-@]/.test(x)) { formulas.push(x); return { formula: x }; }                                                // 先頭が空白でも数式とみなす（安全側）
     if (/^\d{1,2}[\/-]\d{1,2}$/.test(x) || /^\d{1,2}:\d{2}(:\d{2})?$/.test(x)) return new Date(Date.UTC(2026, 0, 2));    // 1/2・12:30 は日付・時刻
+    if (/^\s*(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,4}(?:\s*,?\s*\d{1,4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s*,?\s*\d{1,4})?)\s*$/i.test(x)) return new Date(Date.UTC(2026, 0, 2));   // Jan 2・2 Jan・March 2027 は日付
     const dm = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?: (\d{1,2}):(\d{2}):(\d{2}))?$/.exec(x);
     if (dm) return new Date(Date.UTC(+dm[1], dm[2] - 1, +dm[3], +(dm[4] || 0) - 9, +(dm[5] || 0), +(dm[6] || 0)));
     return x;
@@ -739,6 +740,34 @@ t('N-02 an e2e token inside page is never stored or mailed (defence in depth)', 
   e.post({ ...base, page: 'https://s.invalid/repair/?e2e=secret-token-abcdef0123' });
   assert.deepEqual(e.rows['案件'].map((r) => e.col(r, '送信元ページ')), ['https://s.invalid/repair/?utm_source=sales#form', 'https://s.invalid/repair/?utm_source=sales', 'https://s.invalid/repair/']);
   assert.ok(e.mails.every((m) => !m.body.includes('secret-token')));
+});
+t('F-01 operator rate-limit alerts are capped per bucket per day (RATE_ALERT_MAX_PER_DAY, default 6); next day resets', () => {
+  const e = fresh(); e.props.RATE_LIMIT_PER_10MIN = '1';
+  const alerts = () => e.mails.filter((m) => /上限/.test(m.subject)).length;
+  e.post({ ...base });
+  for (let w = 0; w < 10; w++) { Object.keys(e.cache).filter((k) => /^RLA_/.test(k)).forEach((k) => delete e.cache[k]); e.post({ ...base }); }
+  assert.equal(alerts(), 6);                                                                    // 既定は1日6通
+  const f = fresh(); f.props.RATE_LIMIT_PER_10MIN = '1'; f.props.RATE_ALERT_MAX_PER_DAY = '2';
+  f.post({ ...base });
+  for (let w = 0; w < 5; w++) { Object.keys(f.cache).filter((k) => /^RLA_/.test(k)).forEach((k) => delete f.cache[k]); assert.deepEqual(f.post({ ...base }), { ok: false, error: 'busy' }); }
+  assert.equal(f.mails.filter((m) => /上限/.test(m.subject)).length, 2);
+  f.props.RATE_ALERT_COUNT_case = '20000101:99';                                                 // 前日までの件数は持ち越さない
+  Object.keys(f.cache).filter((k) => /^RLA_/.test(k)).forEach((k) => delete f.cache[k]); f.post({ ...base });
+  assert.equal(f.mails.filter((m) => /上限/.test(m.subject)).length, 3);
+});
+t('F-02 pageUrl_ strips every e2e parameter (repeated, first or later, with or without a value)', () => {
+  const { env } = fresh();
+  const cases = [['https://s/x/?e2e=A&e2e=B', 'https://s/x/'], ['https://s/x/?e2e=A&e2e=B&u=1#f', 'https://s/x/?u=1#f'], ['https://s/x/?u=1&e2e=A&v=2&e2e=B', 'https://s/x/?u=1&v=2'],
+    ['https://s/x/?e2e=A&u=1', 'https://s/x/?u=1'], ['https://s/x/?u=1&e2e=A#f', 'https://s/x/?u=1#f'], ['https://s/x/?e2e&u=1', 'https://s/x/?u=1'], ['https://s/x/?e2e2=keep&u=1', 'https://s/x/?e2e2=keep&u=1']];
+  for (const [i, o] of cases) assert.equal(env.pageUrl_(i), o);
+});
+t('F-04 English date-like text (Jan 2, 2 Jan, March 2027) is stored as text; ordinary words are not touched', () => {
+  const { post, rows, col, env } = fresh();
+  post({ ...base, company: 'Jan 2', name: '2 Jan', note: 'March 2027', address: 'Dec. 25, 2026', area: 'May 5' });
+  const r = rows['案件'][0];
+  assert.equal(col(r, '会社名'), 'Jan 2'); assert.equal(col(r, 'ご担当者名'), '2 Jan'); assert.equal(col(r, '補足説明'), 'March 2027'); assert.equal(col(r, '物件住所'), 'Dec. 25, 2026'); assert.equal(col(r, '物件エリア'), 'May 5');
+  assert.equal(env.cellFor_('会社名', 'Jan 2'), "'Jan 2");
+  for (const s of ['Matsuyama Tokyo', 'Marching band', 'Decor 5 Inc', '松山不動産']) assert.equal(env.cellFor_('会社名', s), s);
 });
 console.log(`backend tests passed: ${passed}`);
 }
