@@ -263,7 +263,10 @@ function caseForm(site) {
 const GA = CONFIG.ga4MeasurementId ? `<script async src="https://www.googletagmanager.com/gtag/js?id=${CONFIG.ga4MeasurementId}"></script>
 <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${CONFIG.ga4MeasurementId}');</script>
 ` : '';
-const RUNTIME_CONFIG = `<script>window.OSD_CONFIG=${JSON.stringify({ formEndpoint: CONFIG.formEndpoint || null, casePrefix: CONFIG.casePrefix || 'MAT' })};</script>`;
+// ?e2e=<トークン> は、他のスクリプト（GA4 の config を含む）が URL を読む前に、メモリへ移して表示中の URL から取り除く（他のパラメータ・ハッシュは残す）
+const E2E_STRIP = `<script>(function(){try{var u=new URL(location.href),t=u.searchParams.get('e2e');if(t===null)return;window.__osdE2E=t.slice(0,200);u.searchParams.delete('e2e');history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch(e){}})();</script>
+`;
+const RUNTIME_CONFIG = E2E_STRIP + `<script>window.OSD_CONFIG=${JSON.stringify({ formEndpoint: CONFIG.formEndpoint || null, casePrefix: CONFIG.casePrefix || 'MAT', phone: OP.phone || null, email: OP.email || null })};</script>`;
 
 // 静的アセットの内容ハッシュ（先頭8文字）をクエリに付け、更新時にキャッシュされた古い CSS/JS を使わせない
 const ASSET_V = Object.fromEntries(['style.css', 'main.js'].map((f) => [f, sha1(join(SRC, 'assets', f)).slice(0, 8)]));

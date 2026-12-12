@@ -320,6 +320,7 @@ async function caseSend(handler, site = 'sale', e2e = false) {
   await p2.waitForTimeout(900);
   const e2eNotice = await p2.evaluate(() => { const n = document.querySelector('.e2e-note'); const b = document.querySelector('#case-form button[type="submit"]'); return n ? n.textContent + '|' + (n.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 'before-submit' : 'after') : ''; });
   const out = await p2.evaluate((line) => ({ done: !document.getElementById('case-done').hidden, id: document.getElementById('case-id').textContent, err: document.querySelector('[data-status-for="case-form"]').hidden ? '' : document.querySelector('[data-status-for="case-form"]').textContent, draft: (() => { try { return localStorage.getItem('osd-case-draft-v1-' + line); } catch (e) { return 'x'; } })(), thumbs: document.querySelectorAll('.js-thumbs li').length, disabled: document.querySelector('#case-form button[type="submit"]').disabled }), site === 'sale' ? 'sale_support' : 'repair_desk');
+  out.url = p2.url();
   await p2.close();
   out.e2eNotice = e2eNotice;
   return { out, bodies, evs };
@@ -347,6 +348,9 @@ if (live.out.draft) fail('draft not cleared after successful send'); else ok('dr
   const tk = await caseSend(okFetch, 'sale', 'qa-token-9Z');
   const tj = JSON.parse(tk.bodies[0] || '{}');
   if (tj.test !== true || tj.e2e_token !== 'qa-token-9Z' || !/^テスト送信モード/.test(tk.out.e2eNotice)) fail('e2e token: ' + JSON.stringify({ t: tj.test, k: tj.e2e_token })); else ok('e2e: ?e2e=<token> sends the token value as e2e_token (server decides whether it matches)');
+  // N-02：トークンは表示中の URL から取り除く（他のパラメータは残す）。送る payload.page・流入元にも含めない
+  if (/e2e=/.test(tk.out.url) || !/utm_source=qa&utm_campaign=sales-test/.test(tk.out.url)) fail('e2e token left in the visible URL (or other params lost): ' + tk.out.url); else ok('e2e: the token is stripped from the visible URL after load; other query params are kept');
+  if (/e2e|qa-token-9Z/.test(tj.page || '') || /e2e|qa-token-9Z/.test(tj.entry || '') || /utm_source=qa&utm_campaign=sales-test/.test(tj.page || '') === false) fail('payload.page/entry include e2e: ' + tj.page + ' | ' + tj.entry); else ok('e2e: payload.page and entry do not contain the e2e token (the token is only sent as e2e_token)');
   const te = await caseSend(okFetch, 'sale', '');
   const tej = JSON.parse(te.bodies[0] || '{}');
   if ('test' in tej || 'e2e_token' in tej || te.out.e2eNotice) fail('empty ?e2e= must not enable test mode: ' + JSON.stringify(tej)); else ok('e2e: an empty ?e2e= does not enable test mode');
@@ -355,6 +359,8 @@ const l500 = await caseSend((route) => route.fulfill({ status: 500, body: 'x' })
 if (l500.out.done || !/送信できませんでした/.test(l500.out.err) || l500.out.thumbs !== 2 || l500.out.disabled) fail('server error handling: ' + JSON.stringify(l500.out)); else ok('server error: message shown, photos kept, button re-enabled');
 const lbad = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'invalid' }) }));
 if (lbad.out.done) fail('backend rejection treated as success'); else ok('backend {ok:false} is not treated as success');
+const lbusy = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'busy' }) }));
+if (lbusy.out.done || !/混み合っています/.test(lbusy.out.err) || !/しばらく時間をおいて/.test(lbusy.out.err) || /送信できませんでした/.test(lbusy.out.err) || lbusy.out.thumbs !== 2 || lbusy.out.disabled) fail('busy message: ' + JSON.stringify(lbusy.out)); else ok('backend {ok:false,error:busy} shows the dedicated "try again later" message (not the generic error); photos kept, button re-enabled');
 const lnet = await caseSend((route) => route.abort('failed'));
 if (!/通信に失敗/.test(lnet.out.err)) fail('network failure message: ' + lnet.out.err); else ok('network failure message shown');
 

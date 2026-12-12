@@ -46,3 +46,9 @@ node scripts/test-backend.mjs  # バックエンドの単体テスト
 node scripts/make-images.mjs   # OGP画像（サイトごと）を再生成
 node scripts/make-review-bundle.mjs  # GPTレビュー用バンドルを再生成
 ```
+
+### 結合テスト（E2E）と Apps Script の運用メモ
+
+- E2E のトークン（Apps Script のスクリプト プロパティ `E2E_TOKEN`）は**16文字以上**（例：`openssl rand -hex 16`）。サーバーは16文字未満を無効（テストモード無効のまま）として扱い、`scripts/e2e-live.mjs` も16文字未満では実行しません。テストが終わったらプロパティを削除します。`?e2e=<トークン>` は読み込み後すぐ URL から取り除かれます。
+- `Code.gs` を更新・デプロイするたびに `setupSales()` を再実行します。スクリプト プロパティの `SEQ_*`（連番）は削除しないでください。
+- 詳細は `docs/production-runbook.md`。

@@ -14,13 +14,17 @@ export function makeEnv(opts = {}) {
   const rows = { 案件: [], 協力事業者: [] };
   const hdr = {}; // シート名 -> 見出し行（無ければシートは存在しない）
   const trashed = [];
+  const warns = [];
   const formulas = []; // 数式として解釈された（= ' 付きでない）書き込み
   // 実際の Sheets（USER_ENTERED 相当）に近づけた型変換：' 始まりは文字列、数字だけは数値（先頭の 0 が消える）、= + - @ 始まりは数式、日時らしい文字列は Date
   const conv = (x) => {
     if (typeof x !== 'string') return x;
     if (x.startsWith("'")) return x.slice(1);
     if (/^[+-]?\d+(\.\d+)?$/.test(x)) return Number(x);
-    if (/^[=+\-@]/.test(x)) { formulas.push(x); return { formula: x }; }
+    if (/^[+-]?[\d,]+(\.\d+)?%?$/.test(x)) return Number(x.replace(/[,%]/g, '')) / (x.endsWith('%') ? 100 : 1);          // 1,000 / 50%
+    if (/^(true|false)$/i.test(x.trim())) return x.trim().toLowerCase() === 'true';                                          // 真偽値
+    if (/^\s*[=+\-@]/.test(x)) { formulas.push(x); return { formula: x }; }                                                // 先頭が空白でも数式とみなす（安全側）
+    if (/^\d{1,2}[\/-]\d{1,2}$/.test(x) || /^\d{1,2}:\d{2}(:\d{2})?$/.test(x)) return new Date(Date.UTC(2026, 0, 2));    // 1/2・12:30 は日付・時刻
     const dm = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?: (\d{1,2}):(\d{2}):(\d{2}))?$/.exec(x);
     if (dm) return new Date(Date.UTC(+dm[1], dm[2] - 1, +dm[3], +(dm[4] || 0) - 9, +(dm[5] || 0), +(dm[6] || 0)));
     return x;
@@ -51,7 +55,7 @@ export function makeEnv(opts = {}) {
   });
   let locked = false;
   const env = {
-    console: { error: () => {}, log: console.log },
+    console: { error: () => {}, warn: (m) => warns.push(String(m)), log: console.log },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; } }) },
     LockService: { getScriptLock: () => ({ waitLock: () => { assert.equal(locked, false); locked = true; }, releaseLock: () => { locked = false; } }) },
     Utilities: {
@@ -82,7 +86,7 @@ export function makeEnv(opts = {}) {
   const post = (obj) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(obj) } }).text);
   // 台帳の列は位置ではなく列名で参照する（列の追加に強くするため）
   const col = (row, header) => row[env.CASE_HEADERS.indexOf(header)];
-  return { env, post, rows, files, mails, props, col, hdr, trashed, formulas, cache, folderParent };
+  return { env, post, rows, files, mails, props, col, hdr, trashed, formulas, cache, folderParent, warns };
 }
 
 if (process.argv[1] === new URL(import.meta.url).pathname) runTests();
@@ -519,9 +523,9 @@ t('M-03 rate limit: more than RATE_LIMIT_PER_10MIN submissions in 10 minutes get
   for (let i = 0; i < 3; i++) assert.equal(post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] }).ok, true);
   const r = post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });
   assert.deepEqual(r, { ok: false, error: 'busy' });
-  assert.equal(rows['案件'].length, 3); assert.equal(files.length, 3); assert.equal(mails.length, 3);
-  assert.equal(post({ formType: 'partner', p_company: 'x', p_name: 'y', p_tel: '0899000000', p_email: 'a@example.com', p_trades: ['草刈り・外回り'] }).error, 'busy');
-  assert.equal(rows['協力事業者'].length, 0);
+  assert.equal(rows['案件'].length, 3); assert.equal(files.length, 3); assert.equal(mails.length, 4);   // 3件の通知＋運営者への「上限に達した」通知1通
+  assert.equal(post({ formType: 'partner', p_company: 'x', p_name: 'y', p_tel: '0899000000', p_email: 'a@example.com', p_trades: ['草刈り・外回り'] }).ok, true);   // 協力事業者フォームは別の枠
+  assert.equal(rows['協力事業者'].length, 1);
   assert.equal(post({ ...base, tel: '', email: '' }).error, 'invalid');                   // 入力エラーは数えない・書かない
   const next = new Date(Date.now() + 11 * 60000);                                            // 10分たてば再び受け付ける
   assert.equal(JSON.parse(env.handleCase_ ? JSON.stringify(env.handleCase_(base, next)) : '{}').ok, true);
@@ -651,6 +655,90 @@ t('L-08 services as a non-array object are rejected; arrays are capped at 30 ite
   assert.deepEqual(post({ ...base, services: [{ a: 1 }, null] }).fields, ['services']);
   post({ ...base, services: Array.from({ length: 500 }, (_, i) => 'x' + i) });
   assert.equal(col(rows['案件'][0], '相談内容').split('、').length, 30);
+});
+// ---- 再監査（N-01〜N-04） ----
+const partnerBody = (i, email) => ({ formType: 'partner', p_company: 'P' + i, p_name: 'y', p_tel: '0899000000', p_email: email || `p${i}@example.com`, p_trades: ['草刈り・外回り'] });
+t('N-01 case and partner forms use separate buckets: exhausting one does not block the other', () => {
+  const { post, props, rows } = fresh();
+  props.RATE_LIMIT_PER_10MIN = '2'; props.RATE_LIMIT_PARTNER_PER_10MIN = '2';
+  post({ ...base }); post({ ...base });
+  assert.equal(post({ ...base }).error, 'busy');
+  assert.equal(post(partnerBody(1)).ok, true); assert.equal(post(partnerBody(2)).ok, true);
+  assert.equal(post(partnerBody(3)).error, 'busy');
+  assert.equal(rows['案件'].length, 2); assert.equal(rows['協力事業者'].length, 2);
+  const f = fresh();   // 協力事業者の既定の上限は 10
+  let okN = 0; for (let i = 0; i < 12; i++) if (f.post(partnerBody(i)).ok) okN++;
+  assert.equal(okN, 10);
+});
+t('N-01 the operator is emailed once per window when a limit is first hit: counts, no personal data', () => {
+  const { post, props, mails, cache } = fresh();
+  props.RATE_LIMIT_PER_10MIN = '2';
+  post({ ...base, company: '秘密の会社名', tel: '0899111222', email: 'secret@example.com' }); post({ ...base, company: '秘密の会社名', tel: '0899111222' });
+  const before = mails.length;
+  for (let i = 0; i < 5; i++) assert.deepEqual(post({ ...base, company: '秘密の会社名', tel: '0899111222', email: 'secret@example.com' }), { ok: false, error: 'busy' });
+  const alerts = mails.slice(before);
+  assert.equal(alerts.length, 1);                                                               // 5回拒否しても1通だけ
+  assert.equal(alerts[0].to, 'desk@example.com'); assert.match(alerts[0].subject, /上限/);
+  assert.match(alerts[0].body, /2 \/ 上限 2/); assert.match(alerts[0].body, /案件相談フォーム/);
+  assert.doesNotMatch(alerts[0].subject + alerts[0].body, /秘密|0899111222|secret@|山田/);      // 個人情報を含まない
+  Object.keys(cache).filter((k) => /^RL_|^RLA_|^RLE_/.test(k)).forEach((k) => delete cache[k]);   // 次の10分の枠
+  post({ ...base }); post({ ...base }); post({ ...base });
+  assert.equal(mails.length - before, 1 + 2 + 1);                                               // 受付2件の通知＋新しい枠での通知1通
+  assert.equal(Object.keys(cache).some((k) => /secret|example\.com/i.test(k)), false);          // キャッシュのキーにメールアドレスを残さない
+});
+t('N-01 the partner form alert names the partner form; a notify failure does not break the busy response', () => {
+  const { post, props, mails } = fresh();
+  props.RATE_LIMIT_PARTNER_PER_10MIN = '1';
+  post(partnerBody(1)); post(partnerBody(2));
+  assert.match(mails.at(-1).body, /協力事業者の登録フォーム/); assert.match(mails.at(-1).body, /1 \/ 上限 1/);
+  const f = makeEnv({ mailFails: true }); f.props.RATE_LIMIT_PER_10MIN = '1';
+  f.post({ ...base }); assert.deepEqual(f.post({ ...base }), { ok: false, error: 'busy' });
+});
+t('N-01 per-email limit: 5 per 10 minutes per normalised address (case-insensitive, trimmed); other addresses are unaffected', () => {
+  const { post, rows } = fresh();
+  for (let i = 0; i < 5; i++) assert.equal(post({ ...base, email: i % 2 ? ' Taro@Example.com ' : 'taro@example.com' }).ok, true);
+  assert.deepEqual(post({ ...base, email: 'TARO@example.com' }), { ok: false, error: 'busy' });
+  assert.equal(post({ ...base, email: 'hanako@example.com' }).ok, true);
+  assert.equal(post({ ...base, email: '' }).ok, true);                                          // メール無し（電話のみ）は対象外
+  assert.equal(rows['案件'].length, 7);
+});
+t('N-03 cell_ for public text: coercible values (numbers, dates, %, booleans, leading whitespace/newline) are stored as text', () => {
+  const { post, rows, col, formulas } = fresh();
+  const vals = { company: '1/2', name: '50%', address: '2026/1/2', note: 'TRUE', segment: ' =1+1', ptype: '\n=1', occupancy: '1,000', timing: '12:30', intent: '１２', offer: "'abc" };
+  post({ ...base, ...vals });
+  const r = rows['案件'][0];
+  assert.equal(col(r, '会社名'), '1/2'); assert.equal(col(r, 'ご担当者名'), '50%'); assert.equal(col(r, '物件住所'), '2026/1/2'); assert.equal(col(r, '補足説明'), 'TRUE');
+  assert.equal(col(r, '業種'), ' =1+1'); assert.equal(col(r, '物件・建物種別'), '\n=1'); assert.equal(col(r, '使用状況'), '1,000'); assert.equal(col(r, '希望時期'), '12:30');
+  assert.equal(col(r, '相談の種類'), '１２'); assert.equal(col(r, '入口コピー'), "'abc");
+  assert.deepEqual(formulas, []);
+  post(partnerBody(1)); post({ ...partnerBody(2), p_company: '100', p_city: '3/4', p_note: 'false', p_license: ' +1' });
+  const pr = rows['協力事業者'][1], ph = fresh().env.PARTNER_HEADERS;
+  assert.equal(pr[ph.indexOf('会社名・屋号')], '100'); assert.equal(pr[ph.indexOf('所在地')], '3/4'); assert.equal(pr[ph.indexOf('その他')], 'false'); assert.equal(pr[ph.indexOf('保有している許可・資格')], ' +1');
+  assert.deepEqual(formulas, []);
+});
+t('N-03 ordinary text is not changed (no stray apostrophes), and the leading-whitespace formula is neutralised in cell_', () => {
+  const { env } = fresh();
+  assert.equal(env.cellFor_('会社名', '松山不動産'), '松山不動産'); assert.equal(env.cellFor_('補足説明', '相続物件'), '相続物件');
+  assert.equal(env.cellFor_('会社名', ' =1+1'), "' =1+1"); assert.equal(env.cell_(' =1+1'), "' =1+1"); assert.equal(env.cell_('\n=1'), "'\n=1");
+  assert.equal(env.cellFor_('会社名', ''), '');
+});
+t('N-04 an E2E_TOKEN shorter than 16 characters is ignored: test mode stays disabled (and is logged)', () => {
+  for (const tok of ['1', 'short-token-15c']) {
+    const e = fresh(); e.props.E2E_TOKEN = tok;
+    const r = e.post({ ...base, test: true, e2e_token: tok });
+    assert.match(r.caseId, /^MAT-/); assert.match(e.col(e.rows['案件'][0], 'メモ'), /トークン不一致/);
+    assert.ok(e.warns.some((w) => /16/.test(w)));
+  }
+  const ok = fresh(); ok.props.E2E_TOKEN = 'exactly-16-chars'; assert.equal('exactly-16-chars'.length, 16);
+  assert.match(ok.post({ ...base, test: true, e2e_token: 'exactly-16-chars' }).caseId, /^TEST-MAT-/);
+});
+t('N-02 an e2e token inside page is never stored or mailed (defence in depth)', () => {
+  const e = fresh();
+  e.post({ ...base, page: 'https://s.invalid/repair/?e2e=secret-token-abcdef0123&utm_source=sales#form' });
+  e.post({ ...base, page: 'https://s.invalid/repair/?utm_source=sales&e2e=secret-token-abcdef0123' });
+  e.post({ ...base, page: 'https://s.invalid/repair/?e2e=secret-token-abcdef0123' });
+  assert.deepEqual(e.rows['案件'].map((r) => e.col(r, '送信元ページ')), ['https://s.invalid/repair/?utm_source=sales#form', 'https://s.invalid/repair/?utm_source=sales', 'https://s.invalid/repair/']);
+  assert.ok(e.mails.every((m) => !m.body.includes('secret-token')));
 });
 console.log(`backend tests passed: ${passed}`);
 }

@@ -230,11 +230,31 @@
         return r.text().then(function (t) {
           var data = {};
           try { data = JSON.parse(t); } catch (e) { data = {}; }
-          if (data && data.ok === false) return { ok: false, reason: 'server', data: data };
+          if (data && data.ok === false) return { ok: false, reason: data.error === 'busy' ? 'busy' : 'server', data: data };
           return { ok: true, data: data };
         });
       })
       .catch(function () { return { ok: false, reason: 'network' }; });
+  }
+  /* 受付が混み合っているとき（サーバーの上限）の案内。ほかの連絡先は、設定されているものだけ出す */
+  function busyHtml() {
+    var alt = [];
+    if (CONFIG.phone) alt.push('お電話（' + CONFIG.phone + '）');
+    if (CONFIG.email) alt.push('メール（' + CONFIG.email + '）');
+    var h = '<h3>ただいま受付が混み合っています</h3><p>恐れ入りますが、しばらく時間をおいて、もう一度お試しください。入力内容は保持されています。</p>';
+    if (alt.length) h += '<p>お急ぎの場合は、' + alt.join('または') + 'でもご相談いただけます。</p>';
+    return h;
+  }
+  /* 表示中の URL に ?e2e= が残っていれば取り除く（通常は <head> の先頭のスクリプトが済ませている）。トークンはメモリ（変数）にだけ持つ */
+  function takeE2eToken() {
+    var tok = typeof window.__osdE2E === 'string' ? window.__osdE2E : '';
+    try {
+      var u = new URL(location.href);
+      var q = u.searchParams.get('e2e');
+      if (q !== null) { tok = tok || q.slice(0, 200); u.searchParams.delete('e2e'); history.replaceState(history.state, '', u.pathname + u.search + u.hash); }
+    } catch (e) { /* noop */ }
+    window.__osdE2E = '';
+    return tok;
   }
   function formDataToObject(fd) {
     var o = {};
@@ -364,6 +384,8 @@
           form.dispatchEvent(new CustomEvent('form:cleared'));
         } else if (res.reason === 'not_connected') {
           showStatus(form, 'done', '<h3>入力内容の確認が完了しました</h3><p>本サイトは営業提案用のデモサイトのため、フォームは送信先に接続されていません（本番接続前）。実際の送信は行われていません。</p>');
+        } else if (res.reason === 'busy') {
+          showStatus(form, 'error', busyHtml());
         } else if (res.reason === 'network') {
           showStatus(form, 'error', '<h3>送信できませんでした</h3><p>通信に失敗しました。インターネット接続をご確認のうえ、もう一度お試しください。入力内容は保持されています。</p>');
         } else {
@@ -447,7 +469,7 @@
     /* 結合テスト用：URL に ?e2e=<トークン> があるときだけテスト送信モード（通常の来訪者には出ない・送られない）。
        トークンは Apps Script のスクリプト プロパティ E2E_TOKEN と一致したときだけ、サーバーがテスト案件として扱う */
     var E2E_TOKEN = '';
-    try { E2E_TOKEN = (new URLSearchParams(location.search).get('e2e') || '').slice(0, 200); } catch (e) { E2E_TOKEN = ''; }
+    E2E_TOKEN = takeE2eToken();   // URL からは取り除き済み（送る payload.page にも含まれない）
     var E2E = E2E_TOKEN !== '';
     if (E2E) {
       var e2eNav = form.querySelector('button[type="submit"]').parentNode;   // 送信ボタンの行の直前に出す
@@ -749,6 +771,8 @@
           track('form_submit', { mode: 'live', services: payload.services.join(','), photos: photos.length, case_id: id || '' });
           clearDraft();
           showDone(id, false);
+        } else if (res.reason === 'busy') {
+          showError(busyHtml());
         } else if (res.reason === 'network') {
           showError('<h3>送信できませんでした</h3><p>通信に失敗しました。電波の良い場所で、もう一度お試しください。入力内容と写真は保持されています。</p>');
         } else {

@@ -65,12 +65,23 @@ function list_(v) {
 function cell_(v) {
   if (typeof v !== 'string' || v === '') return v;
   if (v.charAt(0) === "'") return v;
-  return (/^[=+\-@\t\r]/.test(v) || /^0\d+$/.test(v)) ? "'" + v : v;
+  return (/^\s*[=+\-@]/.test(v) || /^[\t\r\n]/.test(v) || /^0\d+$/.test(v)) ? "'" + v : v;
 }
 // 数字だけでも常に文字列として保存する列（電話番号・法人番号は、数値にされると先頭の 0 や桁が崩れる）
 var TEXT_COLUMNS = ['電話番号', '法人番号'];
+// 公開フォームから来た自由記述の列。Sheets に数値・日付・時刻・真偽値・数式へ変換されないよう、必要なとき（textCoercible_）は常に ' を付けて文字列で保存する
+var PUBLIC_TEXT_COLUMNS = ['会社名', 'ご担当者名', 'メールアドレス', '業種', '物件エリア', '物件住所', '物件・建物種別', '使用状況', '売却工程', '物件の状況', '緊急度',
+  '普段の施工会社で対応できない理由', '希望時期', '相談内容', '補足説明', '相談の種類', '流入元', '入口コピー', '送信元ページ', '営業経路',
+  '会社名・屋号', '所在地', '対応できる作業', '保有している許可・資格', '対応可能なエリア', 'その他'];
+/** Sheets が文字列以外（数式・数値・日付・時刻・割合・真偽値）や別の値に変えうる、または先頭の空白が意味を持つ値か */
+function textCoercible_(v) {
+  return /^[\s'=+\-@.,:\/%$¥￥＝＋－＠０-９\d]/.test(v) || /^(true|false)$/i.test(v.trim());
+}
 function cellFor_(header, v) {
-  if (TEXT_COLUMNS.indexOf(header) >= 0 && typeof v === 'string' && v !== '' && v.charAt(0) !== "'") return cell_("'" + v);
+  if (typeof v === 'string' && v !== '') {
+    if (TEXT_COLUMNS.indexOf(header) >= 0 && v.charAt(0) !== "'") return cell_("'" + v);
+    if (PUBLIC_TEXT_COLUMNS.indexOf(header) >= 0 && textCoercible_(v)) return "'" + v;
+  }
   return cell_(v);
 }
 
@@ -203,28 +214,72 @@ function notify_(subject, lines) {
 }
 
 /**
- * 全体のレート制限（10分あたりの受付数）。スクリプト プロパティ RATE_LIMIT_PER_10MIN（既定 30）。
- * 超えたら false を返す。呼び出し側で LockService のロックを取っていること。CacheService が使えないときは制限しない
+ * 受付数の制限（10分あたり）。フォームの種類ごとに別の枠（case／partner）で数える。
+ *  - case：RATE_LIMIT_PER_10MIN（既定 30）／partner：RATE_LIMIT_PARTNER_PER_10MIN（既定 10）
+ *  - 同じメールアドレス（小文字・前後の空白を除いたもの）は RATE_LIMIT_EMAIL_PER_10MIN（既定 5）まで。アドレスそのものは保存せず、ハッシュだけをキーにする
+ * 枠が埋まった最初の1回だけ、その10分の枠ごとに運営者へ通知する（個人情報は含めない）。
+ * 呼び出し側で LockService のロックを取っていること。CacheService が使えないときは制限しない。
+ * 戻り値：{ ok: true } または { ok: false, alert: 通知メールの内容 | null }
  */
-function rateLimitOk_(now) {
-  var limit = Number(prop_('RATE_LIMIT_PER_10MIN', '30'));
-  if (!isFinite(limit) || limit <= 0) limit = 30;
+function limitFromProp_(name, def) {
+  var n = Number(prop_(name, String(def)));
+  return isFinite(n) && n > 0 ? Math.floor(n) : def;
+}
+function hashKey_(s) {
+  var a = 5381, b = 52711;
+  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = (a * 33 ^ c) >>> 0; b = (b * 31 + c) >>> 0; }
+  return a.toString(36) + b.toString(36);
+}
+function rateCheck_(now, bucket, email) {
+  var limit = bucket === 'partner' ? limitFromProp_('RATE_LIMIT_PARTNER_PER_10MIN', 10) : limitFromProp_('RATE_LIMIT_PER_10MIN', 30);
+  var emailLimit = limitFromProp_('RATE_LIMIT_EMAIL_PER_10MIN', 5);
   try {
     var cache = CacheService.getScriptCache();
-    var key = 'RL_' + Math.floor(now.getTime() / 600000);
+    var win = Math.floor(now.getTime() / 600000);
+    var key = 'RL_' + bucket + '_' + win;
     var n = Number(cache.get(key) || '0');
-    if (n >= limit) return false;
+    if (n >= limit) {
+      var akey = 'RLA_' + bucket + '_' + win;
+      var alert = null;
+      if (!cache.get(akey)) {
+        cache.put(akey, '1', 660);
+        alert = { bucket: bucket, count: n, limit: limit, windowStart: Utilities.formatDate(new Date(win * 600000), TZ, 'yyyy/MM/dd HH:mm') };
+      }
+      return { ok: false, alert: alert };
+    }
+    var em = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (em) {
+      var ekey = 'RLE_' + bucket + '_' + win + '_' + hashKey_(em);
+      var en = Number(cache.get(ekey) || '0');
+      if (en >= emailLimit) return { ok: false, alert: null };
+      cache.put(ekey, String(en + 1), 660);
+    }
     cache.put(key, String(n + 1), 660);
   } catch (e) { console.error(e); }
-  return true;
+  return { ok: true };
+}
+/** 枠が埋まったことを運営者に1回だけ知らせる（失敗しても受付の応答には影響しない） */
+function sendBusyAlert_(a) {
+  if (!a) return;
+  try {
+    var name = a.bucket === 'partner' ? '協力事業者の登録フォーム' : '案件相談フォーム';
+    notify_('【要確認】受付の上限に達しました｜' + name, [
+      name + 'の受付が、10分あたりの上限に達しました。この枠が終わるまで、新しい送信は「しばらくしてから」と案内されます（その送信は保存されません）。',
+      '', '対象：' + name, '枠の開始：' + a.windowStart + '（10分間）', '受付数：' + a.count + ' / 上限 ' + a.limit,
+      '', '心当たりがなければ、大量の送信（スパム）の可能性があります。実際の問い合わせが落ちていないか、台帳と電話・メールを確認してください。',
+      '上限はスクリプト プロパティ ' + (a.bucket === 'partner' ? 'RATE_LIMIT_PARTNER_PER_10MIN' : 'RATE_LIMIT_PER_10MIN') + ' で変更できます。このメールは同じ枠につき1回だけ送ります。'
+    ]);
+  } catch (e) { console.error(e); }
 }
 
 /**
  * テスト送信か：payload の test が true で、かつ e2e_token がスクリプト プロパティ E2E_TOKEN と一致するときだけ。
  * E2E_TOKEN が未設定（既定）のときはテストモードそのものが無効。会社名が【テスト】でもトークンが無ければ通常の案件として扱う
  */
+var MIN_E2E_TOKEN = 16;
 function isTestCase_(d) {
   var tok = prop_('E2E_TOKEN', '');
+  if (tok !== '' && tok.length < MIN_E2E_TOKEN) { console.warn('E2E_TOKEN は ' + MIN_E2E_TOKEN + ' 文字以上が必要です。短いため、テストモードは無効です'); return false; }
   return !!d && d.test === true && tok !== '' && typeof d.e2e_token === 'string' && d.e2e_token === tok;
 }
 
@@ -243,6 +298,11 @@ function appendCaseMemo_(caseId, text) {
   } catch (e) { console.error(e); }
 }
 
+/** 送信元ページの URL。万一クライアントが e2e トークンを含めて送っても、台帳・通知メールには残さない */
+function pageUrl_(v) {
+  return str_(v, 600).replace(/([?&])e2e=[^&#]*(&|(?=#)|$)/, function (m, a, b) { return b === '&' ? a : ''; }).replace(/\?(?=#|$)/, '').slice(0, 300);
+}
+
 function handleCase_(d, now) {
   var errors = validateCase_(d);
   if (errors.length) return { ok: false, error: 'invalid', fields: errors };
@@ -252,11 +312,13 @@ function handleCase_(d, now) {
   lock.waitLock(20000);
   var caseId;
   var isTest = isTestCase_(d);
+  var limited = null;
   // テストは「TEST-」付きの別番号にして、本番の連番を進めない
   try {
-    if (!rateLimitOk_(now)) return { ok: false, error: 'busy' };
-    caseId = nextId_((isTest ? 'TEST-' : '') + prop_('CASE_PREFIX', 'MAT'), now);
+    limited = rateCheck_(now, 'case', d.email);
+    if (limited.ok) caseId = nextId_((isTest ? 'TEST-' : '') + prop_('CASE_PREFIX', 'MAT'), now);
   } finally { lock.releaseLock(); }
+  if (!limited.ok) { sendBusyAlert_(limited.alert); return { ok: false, error: 'busy' }; }
   var photos = savePhotos_(caseId, d.photos);
   var route = deriveSalesRoute_(d);
   // ref= は誰でも書ける値。法人の状態は変えず、存在する法人IDなら「候補」の列にだけ入れる（確定は人が行う）
@@ -276,7 +338,7 @@ function handleCase_(d, now) {
     '物件エリア': str_(d.area, 50), '物件住所': str_(d.address, 300), '物件・建物種別': str_(d.ptype, 30), '使用状況': str_(d.occupancy, 30),
     '売却工程': str_(d.status, 30), '物件の状況': list_(d.features).join('、'), '緊急度': str_(d.urgency, 50), '普段の施工会社で対応できない理由': list_(d.reason).join('、'),
     '希望時期': str_(d.timing, 30), '相談内容': services, '補足説明': str_(d.note, 3000), '写真枚数': photos.count, '写真フォルダ': photos.url,
-    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': isTest ? '見送り・失注' : '案件受付', 'メモ': memo.join('／'),
+    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': pageUrl_(d.page), '対応状況': isTest ? '見送り・失注' : '案件受付', 'メモ': memo.join('／'),
     '法人ID': '', '営業段階': isTest ? '失注' : '案件相談', '営業経路': route.text, '法人ID(候補・要確認)': candidate
   };
   // 列の位置ではなく見出しの名前で書く（列の挿入・並べ替えがあってもずれない）
@@ -299,14 +361,16 @@ function handlePartner_(d, now) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   var id;
+  var limited = null;
   try {
-    if (!rateLimitOk_(now)) return { ok: false, error: 'busy' };
-    id = nextId_('PTN', now);
+    limited = rateCheck_(now, 'partner', d.p_email);
+    if (limited.ok) id = nextId_('PTN', now);
   } finally { lock.releaseLock(); }
+  if (!limited.ok) { sendBusyAlert_(limited.alert); return { ok: false, error: 'busy' }; }
   var o = {
     '受付日時': Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), '受付番号': id, '会社名・屋号': str_(d.p_company, 200), 'ご担当者名': str_(d.p_name, 100), '電話番号': str_(d.p_tel, 30),
     'メールアドレス': str_(d.p_email, 200), '所在地': str_(d.p_city, 100), '対応できる作業': list_(d.p_trades).join('、'), '保有している許可・資格': str_(d.p_license, 2000),
-    '対応可能なエリア': list_(d.p_area).join('、'), 'その他': str_(d.p_note, 2000), '送信元ページ': str_(d.page, 300), '状態': 'INTERVIEW_PENDING'
+    '対応可能なエリア': list_(d.p_area).join('、'), 'その他': str_(d.p_note, 2000), '送信元ページ': pageUrl_(d.page), '状態': 'INTERVIEW_PENDING'
   };
   var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('協力事業者');
   appendObj_(sheet, headersOf_(sheet), o);
