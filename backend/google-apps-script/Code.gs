@@ -21,13 +21,30 @@ var CASE_HEADERS = [
   // ここから右は人が記入する。段階ごとの日時は、運用実績（中央値・達成率）を集計して社内の目標（SLA）を決めるために使う
   '対応状況', '初回返信（first_reply_at）', '対応可否回答（feasibility_at）', '現調日確定（site_visit_scheduled_at）', '現調実施（site_visit_at）',
   '見積提出予定（quote_due_at）', '見積提出（quote_at）', '発注（ordered_at）', '着工（work_start_at）', '完了（completed_at）', '写真報告（report_at）',
-  '見積金額', '成約', '成約金額', '粗利', '再依頼', 'メモ'
+  '見積金額', '成約', '成約金額', '粗利', '再依頼', 'メモ',
+  // 営業台帳との連携列。既存の列名対応を壊さないよう、必ず末尾に追加する
+  '法人ID', '施工パートナーID', '営業段階', '営業経路'
 ];
+// 案件ごとの営業段階（案件の進み具合を9段階で見る。詳細な12段階の流れは「対応状況」＝CASE_STAGES）
+var SALES_CASE_STAGES = ['案件相談', '施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金', '失注'];
+// 対応状況（CASE_STAGES）から営業段階への目安の対応表。入力の目安であり、自動では上書きしない
+var STAGE_MAP = { '案件受付': '案件相談', '内容確認': '案件相談', '対応可否の確認': '施工側確認', '必要情報の追加確認': '施工側確認', '現地調査の要否判断': '現地調査', '現地調査日の調整': '現地調査', '見積提出予定のご案内': '見積提出', '正式見積': '見積提出', '発注': '成約', '施工・作業': '成約', '完了確認': '施工完了', '写真報告': '施工完了', '見送り・失注': '失注' };
+
+// ---- 営業台帳（法人／営業活動／報酬台帳）。案件とは別シートで管理する ----
+var COMPANY_HEADERS = ['法人ID', '法人名', '法人名(正規化)', '業種区分', '所在地(市町)', '公式URL', '公開連絡先', '営業受付条件', '法人番号', '取得元URL', '取得日', '検証状態', '除外', 'スコア合計', 'スコア根拠', '優先度', '営業段階', '担当者', '最終接触日', '次回行動', '次回行動日', '再営業予定日', '失注理由', '担当変更履歴', 'メモ'];
+var COMPANY_STAGES = ['未接触', '接触済み', '返信あり', '商談', '案件相談', '失注'];
+var ACTIVITY_HEADERS = ['活動ID', '日時', '法人ID', '担当者', '手段', '内容要約', '結果', '次回行動', '次回行動日', '承認者', '承認日時'];
+var ACTIVITY_METHODS = ['メール', '電話', '訪問', 'フォーム', 'その他'];
+var FEE_HEADERS = ['報酬ID', '案件ID', '法人ID', '施工パートナーID', '成約金額(税抜)', '報酬率', '報酬額(税抜)', '消費税', '報酬額(税込)', '報酬発生条件', '請求日', '入金予定日', '入金日', '入金額', '差異', '状態', '根拠(契約書・合意の所在)', 'メモ'];
+var FEE_STATES = ['未請求', '請求済', '入金済', '差異あり', '取消'];
+var PARTNER_STATUSES = ['INTERVIEW_PENDING', 'YELLOW', 'GREEN', 'RED', 'TEST_READY'];
+var COMPANY_ID_RE = /^C-\d{4,}$/;
 // 「対応状況」の選択肢（サイトに掲載している12段階の流れと同じ）
 var CASE_STAGES = ['案件受付', '内容確認', '対応可否の確認', '必要情報の追加確認', '現地調査の要否判断', '現地調査日の調整', '見積提出予定のご案内', '正式見積', '発注', '施工・作業', '完了確認', '写真報告', '見送り・失注'];
 // サイトから届く business_line と、台帳に表示するサービス名
 var BUSINESS_LINES = { repair_desk: '愛媛修繕デスク', sale_support: '売却前おまかせデスク' };
-var PARTNER_HEADERS = ['受付日時', '受付番号', '会社名・屋号', 'ご担当者名', '電話番号', 'メールアドレス', '所在地', '対応できる作業', '保有している許可・資格', '対応可能なエリア', 'その他', '送信元ページ'];
+var PARTNER_HEADERS = ['受付日時', '受付番号', '会社名・屋号', 'ご担当者名', '電話番号', 'メールアドレス', '所在地', '対応できる作業', '保有している許可・資格', '対応可能なエリア', 'その他', '送信元ページ', '状態'];
+// 協力事業者の受付番号（PTN-…）を、そのまま「施工パートナーID」として案件・報酬台帳から参照する
 
 function props_() { return PropertiesService.getScriptProperties(); }
 function prop_(k, dflt) { var v = props_().getProperty(k); return v === null || v === undefined || v === '' ? dflt : v; }
@@ -52,12 +69,52 @@ function setup() {
     partners.appendRow(PARTNER_HEADERS);
     partners.setFrozenRows(1);
     p.setProperty('SHEET_ID', ss.getId());
+    ensureSalesSheets_(ss);
   }
   if (!p.getProperty('PHOTO_FOLDER_ID')) {
     p.setProperty('PHOTO_FOLDER_ID', DriveApp.createFolder('愛媛修繕デスク・売却前おまかせデスク 案件写真').getId());
   }
   if (!p.getProperty('CASE_PREFIX')) p.setProperty('CASE_PREFIX', 'MAT');
   return { sheetId: p.getProperty('SHEET_ID'), photoFolderId: p.getProperty('PHOTO_FOLDER_ID') };
+}
+
+/** 既存の台帳に営業台帳（法人／営業活動／報酬台帳）を追加する。何度実行しても安全（足りないものだけ作る） */
+function setupSales() {
+  var ss = SpreadsheetApp.openById(prop_('SHEET_ID'));
+  ensureSalesSheets_(ss);
+  return { ok: true };
+}
+
+function ensureHeaders_(sheet, headers) {
+  var last = sheet.getLastColumn();
+  var have = last > 0 ? sheet.getRange(1, 1, 1, last).getValues()[0] : [];
+  var missing = headers.filter(function (h) { return have.indexOf(h) < 0; });
+  if (missing.length) sheet.getRange(1, have.length + 1, 1, missing.length).setValues([missing]);
+  return missing.length;
+}
+
+function ensureSheet_(ss, name, headers) {
+  var sh = ss.getSheetByName(name);
+  if (!sh) { sh = ss.insertSheet(name); sh.appendRow(headers); sh.setFrozenRows(1); }
+  else ensureHeaders_(sh, headers);
+  return sh;
+}
+
+function setList_(sheet, headers, header, list) {
+  try {
+    var col = headers.indexOf(header) + 1;
+    sheet.getRange(2, col, 1000, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(list, true).build());
+  } catch (e) { /* 入力規則の設定に失敗しても台帳は使える */ }
+}
+
+function ensureSalesSheets_(ss) {
+  var cases = ss.getSheetByName('案件');
+  if (cases) { ensureHeaders_(cases, CASE_HEADERS); setList_(cases, CASE_HEADERS, '営業段階', SALES_CASE_STAGES); }
+  var partners = ss.getSheetByName('協力事業者');
+  if (partners) { ensureHeaders_(partners, PARTNER_HEADERS); setList_(partners, PARTNER_HEADERS, '状態', PARTNER_STATUSES); }
+  setList_(ensureSheet_(ss, '法人', COMPANY_HEADERS), COMPANY_HEADERS, '営業段階', COMPANY_STAGES);
+  setList_(ensureSheet_(ss, '営業活動', ACTIVITY_HEADERS), ACTIVITY_HEADERS, '手段', ACTIVITY_METHODS);
+  setList_(ensureSheet_(ss, '報酬台帳', FEE_HEADERS), FEE_HEADERS, '状態', FEE_STATES);
 }
 
 /** 日ごとの連番で受付番号を発番する（同時送信に備えてロックする） */
@@ -117,6 +174,9 @@ function handleCase_(d, now) {
   var caseId;
   try { caseId = nextId_(prop_('CASE_PREFIX', 'MAT'), now); } finally { lock.releaseLock(); }
   var photos = savePhotos_(caseId, d.photos);
+  var route = deriveSalesRoute_(d);
+  var houjinId = '';
+  try { houjinId = route.ref && findCompanyById_(route.ref) ? route.ref : ''; } catch (e2) { console.error(e2); }
   var services = list_(d.services).join('、');
   var v = {
     '受付日時': Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), '案件番号': caseId, 'サービス': lineName, 'サービス区分': line,
@@ -124,10 +184,12 @@ function handleCase_(d, now) {
     '物件エリア': str_(d.area, 50), '物件住所': str_(d.address, 300), '物件・建物種別': str_(d.ptype, 30), '使用状況': str_(d.occupancy, 30),
     '売却工程': str_(d.status, 30), '物件の状況': list_(d.features).join('、'), '緊急度': str_(d.urgency, 50), '普段の施工会社で対応できない理由': list_(d.reason).join('、'),
     '希望時期': str_(d.timing, 30), '相談内容': services, '補足説明': str_(d.note, 3000), '写真枚数': photos.count, '写真フォルダ': photos.url,
-    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': '案件受付'
+    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': str_(d.page, 300), '対応状況': '案件受付',
+    '法人ID': houjinId, '営業段階': '案件相談', '営業経路': route.text
   };
   var row = CASE_HEADERS.map(function (h) { return v[h] === undefined ? '' : v[h]; });
   SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('案件').appendRow(row);
+  if (houjinId) { try { markCompanyConsulted_(houjinId); } catch (e3) { console.error(e3); } }
   var lines = ['【' + lineName + '】に案件相談が届きました。', ''];
   // 入力のあった項目だけを載せる（サービスごとに質問が異なるため）
   CASE_HEADERS.slice(0, CASE_HEADERS.indexOf('対応状況')).forEach(function (h) { if (['受付日時', 'サービス区分', '写真フォルダ'].indexOf(h) < 0 && v[h] !== '' && v[h] !== undefined) lines.push(h + '：' + v[h]); });
@@ -142,10 +204,390 @@ function handlePartner_(d, now) {
   lock.waitLock(20000);
   var id;
   try { id = nextId_('PTN', now); } finally { lock.releaseLock(); }
-  var row = [Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), id, str_(d.p_company, 200), str_(d.p_name, 100), str_(d.p_tel, 30), str_(d.p_email, 200), str_(d.p_city, 100), list_(d.p_trades).join('、'), str_(d.p_license, 2000), list_(d.p_area).join('、'), str_(d.p_note, 2000), str_(d.page, 300)];
+  var row = [Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), id, str_(d.p_company, 200), str_(d.p_name, 100), str_(d.p_tel, 30), str_(d.p_email, 200), str_(d.p_city, 100), list_(d.p_trades).join('、'), str_(d.p_license, 2000), list_(d.p_area).join('、'), str_(d.p_note, 2000), str_(d.page, 300), 'INTERVIEW_PENDING'];
   SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('協力事業者').appendRow(row);
   notify_('【協力事業者の登録相談】' + id + '｜' + row[2], ['協力事業者の登録相談が届きました。', '', '受付番号：' + id, '会社名・屋号：' + row[2], 'ご担当者名：' + row[3], '電話番号：' + row[4], 'メールアドレス：' + row[5], '対応できる作業：' + row[7], '保有している許可・資格：' + (row[8] || '－')]);
   return { ok: true, caseId: id };
+}
+
+// =====================================================================
+// 営業台帳（法人／営業活動／報酬台帳）
+// 以下の関数は、スプレッドシートの操作・スクリプトエディタからの実行・社内の補助スクリプト用です。
+// ウェブアプリ（doPost／doGet）からは、書き込み（案件・協力事業者の受付）以外は呼びません。
+// 法人・営業活動・報酬のデータを読み出すエンドポイントは作らないでください。
+// =====================================================================
+
+function pad_(n, w) { var s = String(n); while (s.length < w) s = '0' + s; return s; }
+function nowStr_(now) { return Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'); }
+function dayStr_(now) { return Utilities.formatDate(now, TZ, 'yyyy/MM/dd'); }
+
+/** 連番ID（C-0001 / A-00001 / F-0001）を発番する。呼び出し側で LockService のロックを取っていること */
+function nextSeqId_(prefix, width) {
+  var key = 'SEQ_' + prefix;
+  var n = Number(prop_(key, '0')) + 1;
+  props_().setProperty(key, String(n));
+  return prefix + '-' + pad_(n, width);
+}
+
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/** シートを {sheet, headers, rows:[{n:行番号, o:{列名:値}}]} として読む。シートが無ければ null */
+function readTable_(name) {
+  var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName(name);
+  if (!sheet) return null;
+  var values = sheet.getDataRange().getValues();
+  var headers = values[0] || [];
+  var rows = [];
+  for (var i = 1; i < values.length; i++) {
+    var o = {};
+    for (var j = 0; j < headers.length; j++) o[headers[j]] = values[i][j] === undefined ? '' : values[i][j];
+    rows.push({ n: i + 1, o: o });
+  }
+  return { sheet: sheet, headers: headers, rows: rows };
+}
+
+function mustTable_(name) {
+  var t = readTable_(name);
+  if (!t) throw new Error('シート「' + name + '」がありません。setupSales() を実行してください');
+  return t;
+}
+
+function appendObj_(sheet, headers, obj) {
+  sheet.appendRow(headers.map(function (h) { return obj[h] === undefined ? '' : obj[h]; }));
+}
+
+// ---------- 重複検出 ----------
+
+/** 法人名の正規化：株式会社・(株)・有限会社などを除き、全角半角・空白をそろえる */
+function normalizeCompanyName_(name) {
+  var s = str_(name, 300);
+  try { s = s.normalize('NFKC'); } catch (e) { /* 正規化できない環境ではそのまま */ }
+  s = s.replace(/株式会社|有限会社|合同会社|\(株\)|\(有\)|\(合\)|㈱|㈲/g, '').replace(/[\s　]+/g, '');
+  return s.toLowerCase();
+}
+
+function urlHost_(url) {
+  var m = /^(?:https?:\/\/)?([^\/:?#\s]+)/i.exec(str_(url, 500).trim());
+  return m ? m[1].toLowerCase().replace(/^www\./, '') : '';
+}
+
+function normalizeBangou_(v) { return str_(v, 40).replace(/[^0-9]/g, ''); }
+
+/** 既存の法人IDを返す（無ければ ''）。法人番号 → 公式URLのホスト → 正規化した法人名 の順に照合する */
+function findDuplicateCompany_(name, url, houjinBangou) {
+  var t = readTable_('法人');
+  return t ? findDuplicateIn_(t.rows, name, url, houjinBangou) : '';
+}
+
+function findDuplicateIn_(rows, name, url, houjinBangou) {
+  var bg = normalizeBangou_(houjinBangou), host = urlHost_(url), nn = normalizeCompanyName_(name), i;
+  if (bg) for (i = 0; i < rows.length; i++) if (normalizeBangou_(rows[i].o['法人番号']) === bg) return String(rows[i].o['法人ID']);
+  if (host) for (i = 0; i < rows.length; i++) if (urlHost_(rows[i].o['公式URL']) === host) return String(rows[i].o['法人ID']);
+  if (nn) for (i = 0; i < rows.length; i++) if (normalizeCompanyName_(rows[i].o['法人名']) === nn) return String(rows[i].o['法人ID']);
+  return '';
+}
+
+function findCompanyById_(id) {
+  if (!COMPANY_ID_RE.test(str_(id, 20))) return null;
+  var t = readTable_('法人');
+  if (!t) return null;
+  for (var i = 0; i < t.rows.length; i++) if (String(t.rows[i].o['法人ID']) === id) return { table: t, row: t.rows[i] };
+  return null;
+}
+
+// ---------- 法人 ----------
+
+/** 法人の入力チェック。問題のある列名の配列を返す（空なら問題なし）。失注には失注理由が必須 */
+function validateCompany_(c) {
+  var errors = [];
+  if (!str_(c['法人名']).trim()) errors.push('法人名');
+  var stage = str_(c['営業段階']);
+  if (stage && COMPANY_STAGES.indexOf(stage) < 0) errors.push('営業段階');
+  if (stage === '失注' && !str_(c['失注理由']).trim()) errors.push('失注理由');
+  return errors;
+}
+
+/** 法人を1行追加する。重複（法人番号・URLホスト・正規化名）があれば追加せず、既存IDを返す */
+function addCompany_(c, now) {
+  now = now || new Date();
+  return withLock_(function () {
+    var t = mustTable_('法人');
+    var dup = findDuplicateIn_(t.rows, c['法人名'], c['公式URL'], c['法人番号']);
+    if (dup) return { ok: true, id: dup, duplicate: true };
+    var o = {};
+    COMPANY_HEADERS.forEach(function (h) { o[h] = c[h] === undefined ? '' : c[h]; });
+    if (!o['営業段階']) o['営業段階'] = '未接触';
+    var errors = validateCompany_(o);
+    if (errors.length) return { ok: false, error: 'invalid', fields: errors };
+    o['法人ID'] = nextSeqId_('C', 4);
+    o['法人名(正規化)'] = normalizeCompanyName_(o['法人名']);
+    appendObj_(t.sheet, t.headers, o);
+    return { ok: true, id: o['法人ID'], duplicate: false };
+  });
+}
+
+/** 法人の列を更新する（検証つき）。担当者が変わると「担当変更履歴」に追記する */
+function updateCompany_(id, patch, now) {
+  now = now || new Date();
+  return withLock_(function () {
+    var found = findCompanyById_(id);
+    if (!found) return { ok: false, error: 'not_found' };
+    var o = {};
+    Object.keys(found.row.o).forEach(function (k) { o[k] = found.row.o[k]; });
+    Object.keys(patch).forEach(function (k) { o[k] = patch[k]; });
+    if (patch['担当者'] !== undefined && String(patch['担当者']) !== String(found.row.o['担当者'])) {
+      o['担当変更履歴'] = (o['担当変更履歴'] ? o['担当変更履歴'] + '\n' : '') + dayStr_(now) + ' ' + (found.row.o['担当者'] || '(未設定)') + '→' + (patch['担当者'] || '(未設定)');
+    }
+    var errors = validateCompany_(o);
+    if (errors.length) return { ok: false, error: 'invalid', fields: errors };
+    var headers = found.table.headers;
+    Object.keys(o).forEach(function (k) {
+      var col = headers.indexOf(k) + 1;
+      if (col > 0 && String(o[k]) !== String(found.row.o[k])) found.table.sheet.getRange(found.row.n, col).setValue(o[k]);
+    });
+    return { ok: true, id: id };
+  });
+}
+
+/** 案件が営業リンク経由で届いたとき、まだ案件化していない法人の営業段階を「案件相談」にする */
+function markCompanyConsulted_(id) {
+  var found = findCompanyById_(id);
+  if (found && ['未接触', '接触済み', '返信あり', '商談'].indexOf(String(found.row.o['営業段階'])) >= 0) updateCompany_(id, { '営業段階': '案件相談' });
+}
+
+// ---------- CSV 取り込み ----------
+
+/** 引用符つきCSV（改行・"" エスケープ・BOM・CRLF）を行の配列にする */
+function parseCsv_(text) {
+  var s = String(text || '').replace(/^﻿/, '');
+  var rows = [], row = [], cell = '', q = false, i, ch;
+  for (i = 0; i < s.length; i++) {
+    ch = s.charAt(i);
+    if (q) {
+      if (ch === '"') { if (s.charAt(i + 1) === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s.charAt(i + 1) === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.length > 1 || row[0] !== '') rows.push(row);
+  return rows;
+}
+
+// 調査CSVの見出し（先頭一致）→ 法人シートの列。「メモ」へ入るものは [メモ見出し] を付ける
+var CSV_COLUMNS = [
+  ['法人名', '法人名'], ['業種区分', '業種区分'], ['所在地(市町)', '所在地(市町)'], ['所在地(公開住所)', null, '公開住所'],
+  ['公式URL', '公式URL'], ['公開連絡先', '公開連絡先'], ['営業受付条件', '営業受付条件'], ['事業内容', null, '事業内容'],
+  ['賃貸管理業者登録番号', null, '賃貸管理業者登録番号'], ['宅建業免許番号', null, '宅建業免許番号'], ['法人番号', '法人番号'],
+  ['取得元URL', '取得元URL'], ['取得日', '取得日'], ['検証状態', '検証状態'], ['除外', '除外'], ['備考', null, '備考']
+];
+
+function csvColumnFor_(header) {
+  var h = String(header).replace(/（/g, '(').replace(/）/g, ')').replace(/\s+/g, '');
+  for (var i = 0; i < CSV_COLUMNS.length; i++) if (h.indexOf(CSV_COLUMNS[i][0]) === 0) return CSV_COLUMNS[i];
+  return null;
+}
+
+/** 調査CSV（A/B 両方の見出し）を法人シートに取り込む。重複は追加せず、除外=YES は別カウントで飛ばす */
+function importCompaniesFromCsv_(csvText, now) {
+  var data = parseCsv_(csvText);
+  var result = { added: 0, duplicates: 0, excluded: 0 };
+  if (!data.length) return result;
+  var map = data[0].map(csvColumnFor_);
+  for (var r = 1; r < data.length; r++) {
+    var c = {}, memo = [];
+    for (var j = 0; j < map.length; j++) {
+      var m = map[j], v = data[r][j] === undefined ? '' : String(data[r][j]).trim();
+      if (!m || v === '') continue;
+      if (m[1]) c[m[1]] = v; else memo.push(m[2] + '：' + v);
+    }
+    if (!c['法人名']) continue;
+    if (/^yes$/i.test(String(c['除外'] || '').trim())) { result.excluded++; continue; }
+    if (memo.length) c['メモ'] = memo.join('\n');
+    var res = addCompany_(c, now);
+    if (!res.ok) continue;
+    if (res.duplicate) result.duplicates++; else result.added++;
+  }
+  return result;
+}
+
+// ---------- 営業活動 ----------
+
+/**
+ * 営業活動を1行記録する。a = {法人ID, 担当者, 手段, 内容要約, 結果, 次回行動, 次回行動日, 承認者, 承認日時, inbound}
+ * 先方への送信・架電・訪問（発信）は、送る前の人間の承認が必須：承認者が空なら記録しない。
+ * 先方からの連絡の記録だけは inbound: true にすると承認者は不要。
+ */
+function recordActivity_(a, now) {
+  now = now || new Date();
+  var errors = [];
+  if (!findCompanyById_(a['法人ID'])) errors.push('法人ID');
+  if (!str_(a['担当者']).trim()) errors.push('担当者');
+  if (ACTIVITY_METHODS.indexOf(str_(a['手段'])) < 0) errors.push('手段');
+  if (!str_(a['内容要約']).trim()) errors.push('内容要約');
+  var outbound = !a.inbound;
+  if (outbound && !str_(a['承認者']).trim()) errors.push('承認者');
+  if (errors.length) return { ok: false, error: 'invalid', fields: errors };
+  return withLock_(function () {
+    var t = mustTable_('営業活動');
+    var o = {};
+    ACTIVITY_HEADERS.forEach(function (h) { o[h] = a[h] === undefined ? '' : a[h]; });
+    o['活動ID'] = nextSeqId_('A', 5);
+    o['日時'] = nowStr_(now);
+    if (outbound && !o['承認日時']) o['承認日時'] = nowStr_(now);
+    appendObj_(t.sheet, t.headers, o);
+    return { ok: true, id: o['活動ID'] };
+  });
+}
+
+/** 営業活動を記録したあと、法人の最終接触日・次回行動を更新する（未接触なら接触済みにする） */
+function recordActivityAndUpdateCompany_(a, now) {
+  now = now || new Date();
+  var r = recordActivity_(a, now);
+  if (!r.ok) return r;
+  var found = findCompanyById_(a['法人ID']);
+  var patch = { '最終接触日': dayStr_(now) };
+  if (a['次回行動']) patch['次回行動'] = a['次回行動'];
+  if (a['次回行動日']) patch['次回行動日'] = a['次回行動日'];
+  if (!a.inbound && String(found.row.o['営業段階']) === '未接触') patch['営業段階'] = '接触済み';
+  updateCompany_(a['法人ID'], patch, now);
+  return r;
+}
+
+// ---------- 報酬台帳 ----------
+// 報酬率は未確定です。コードに率を持たず、スクリプト プロパティ FEE_RATE（既定は空）から読みます。
+// 空のあいだは計算を拒否し「報酬率未確定」と返します。10% は検討中の仮説にすぎず、確定値ではありません。
+
+function scaledRate_(r) {
+  if (r === undefined || r === null || String(r).trim() === '') return null;
+  var n = Number(r);
+  if (!isFinite(n) || n < 0 || n > 1) return null;
+  return Math.round(n * 1000000);
+}
+
+function applyRate_(amount, scaled, rounding) {
+  // 整数だけで計算する（浮動小数点の誤差を避ける）。amount×scaled は 2^53 未満（金額は最大およそ90億円）
+  var num = amount * scaled;
+  return rounding === 'round' ? Math.floor((num + 500000) / 1000000) : Math.floor(num / 1000000);
+}
+
+/** 報酬額の計算（純粋関数）。rounding は floor（既定）｜round。返値 {ok, fee, tax, total} か {ok:false, error} */
+function calcFee_(amountExTax, rate, rounding, taxRate) {
+  var rs = scaledRate_(rate);
+  if (rs === null) return { ok: false, error: '報酬率未確定' };
+  var ts = scaledRate_(taxRate === undefined || taxRate === null || String(taxRate).trim() === '' ? 0.1 : taxRate);
+  if (ts === null) return { ok: false, error: '消費税率が不正' };
+  var amount = Number(amountExTax);
+  if (!isFinite(amount) || amount < 0 || Math.floor(amount) !== amount) return { ok: false, error: '金額が不正（円の整数）' };
+  var mode = rounding === 'round' ? 'round' : 'floor';
+  var fee = applyRate_(amount, rs, mode);
+  var tax = applyRate_(fee, ts, mode);
+  return { ok: true, fee: fee, tax: tax, total: fee + tax };
+}
+
+/** 入金の突合（純粋関数）。差異 = 入金額 − 請求額（税込）。0 なら入金済、それ以外は差異あり */
+function reconcile_(expected, received) {
+  var e = Number(expected), r = Number(received);
+  if (expected === '' || received === '' || expected === null || received === null || !isFinite(e) || !isFinite(r)) return { ok: false, error: '金額が不正' };
+  var diff = r - e;
+  return { ok: true, diff: diff, status: diff === 0 ? '入金済' : '差異あり' };
+}
+
+/** 報酬台帳に1行追加する。FEE_RATE が空なら追加せず「報酬率未確定」を返す。p = {案件ID, 法人ID, 施工パートナーID, 成約金額, 報酬発生条件, 根拠, メモ} */
+function createFee_(p, now) {
+  now = now || new Date();
+  var rate = prop_('FEE_RATE', '');
+  var c = calcFee_(p['成約金額'], rate, prop_('FEE_ROUNDING', 'floor'), prop_('TAX_RATE', '0.10'));
+  if (!c.ok) return c;
+  if (!str_(p['案件ID']).trim()) return { ok: false, error: '案件IDが必要' };
+  return withLock_(function () {
+    var t = mustTable_('報酬台帳');
+    var o = {
+      '案件ID': p['案件ID'], '法人ID': p['法人ID'] || '', '施工パートナーID': p['施工パートナーID'] || '', '成約金額(税抜)': Number(p['成約金額']),
+      '報酬率': Number(rate), '報酬額(税抜)': c.fee, '消費税': c.tax, '報酬額(税込)': c.total, '報酬発生条件': p['報酬発生条件'] || '',
+      '状態': '未請求', '根拠(契約書・合意の所在)': p['根拠'] || '', 'メモ': p['メモ'] || ''
+    };
+    o['報酬ID'] = nextSeqId_('F', 4);
+    appendObj_(t.sheet, t.headers, o);
+    return { ok: true, id: o['報酬ID'], fee: c.fee, tax: c.tax, total: c.total };
+  });
+}
+
+/** 入金を記録して請求額と突合する。差異があれば状態を「差異あり」にする */
+function recordPayment_(feeId, receivedDate, receivedAmount) {
+  return withLock_(function () {
+    var t = mustTable_('報酬台帳');
+    for (var i = 0; i < t.rows.length; i++) {
+      if (String(t.rows[i].o['報酬ID']) !== feeId) continue;
+      var rec = reconcile_(t.rows[i].o['報酬額(税込)'], receivedAmount);
+      if (!rec.ok) return rec;
+      var vals = { '入金日': receivedDate, '入金額': Number(receivedAmount), '差異': rec.diff, '状態': rec.status };
+      Object.keys(vals).forEach(function (k) { t.sheet.getRange(t.rows[i].n, t.headers.indexOf(k) + 1).setValue(vals[k]); });
+      return { ok: true, diff: rec.diff, status: rec.status };
+    }
+    return { ok: false, error: 'not_found' };
+  });
+}
+
+// ---------- 営業経路 ----------
+
+/**
+ * 送信データから営業経路を取り出す。フォームは entry に「utm_source=sales&utm_medium=email&…&ref=C-0001 | landing=…」を入れて送る。
+ * 返値 {text: 'utm_source=…&utm_campaign=…&ref=C-0001', ref: 'C-0001' または ''}
+ */
+function deriveSalesRoute_(d) {
+  var entry = str_(d && d.entry, 500), parts = [], ref = '';
+  ['utm_source', 'utm_medium', 'utm_campaign', 'ref'].forEach(function (k) {
+    var m = new RegExp('(?:^|[&\\s|])' + k + '=([^&\\s|]+)').exec(entry);
+    if (m) { parts.push(k + '=' + m[1]); if (k === 'ref') ref = m[1]; }
+  });
+  if (!ref && d && COMPANY_ID_RE.test(str_(d.ref, 20))) { ref = d.ref; parts.push('ref=' + ref); }
+  return { text: parts.join('&'), ref: COMPANY_ID_RE.test(ref) ? ref : '' };
+}
+
+// ---------- 写真の保存期間 ----------
+
+/**
+ * 保存期間を過ぎた案件の写真フォルダを探し、dryRun が false のときだけゴミ箱に移す（既定は確認のみ）。
+ * 対象：完了（completed_at）または受付日時から months か月を過ぎ、かつ終了した案件（写真報告・見送り・失注・報酬入金）。
+ * months を省略すると スクリプト プロパティ PHOTO_RETENTION_MONTHS を使う。どちらも空なら何もしない（期間は要確認）。
+ */
+function purgeOldPhotos_(months, dryRun, now) {
+  now = now || new Date();
+  var m = Number(months !== undefined && months !== null && months !== '' ? months : prop_('PHOTO_RETENTION_MONTHS', ''));
+  if (!isFinite(m) || m <= 0) return { ok: false, error: '保存期間（月数）が未設定' };
+  var apply = dryRun === false;
+  var t = mustTable_('案件');
+  var limit = new Date(now.getTime()); limit.setMonth(limit.getMonth() - m);
+  var targets = [];
+  t.rows.forEach(function (r) {
+    var url = String(r.o['写真フォルダ'] || '');
+    var fm = /folders\/([\w-]+)/.exec(url);
+    if (!fm) return;
+    var closed = ['写真報告', '見送り・失注'].indexOf(String(r.o['対応状況'])) >= 0 || ['報酬入金', '失注'].indexOf(String(r.o['営業段階'])) >= 0;
+    if (!closed) return;
+    var dm = /(\d{4})\/(\d{1,2})\/(\d{1,2})/.exec(String(r.o['完了（completed_at）'] || r.o['受付日時'] || ''));
+    if (!dm) return;
+    var when = new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])) - 9 * 3600e3);
+    if (when.getTime() <= limit.getTime()) targets.push({ caseId: r.o['案件番号'], folderId: fm[1], row: r.n });
+  });
+  if (apply) {
+    var col = t.headers.indexOf('写真フォルダ') + 1;
+    targets.forEach(function (x) {
+      DriveApp.getFolderById(x.folderId).setTrashed(true);
+      t.sheet.getRange(x.row, col).setValue('(削除済み ' + dayStr_(now) + ')');
+    });
+  }
+  return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }) };
 }
 
 function doPost(e) {

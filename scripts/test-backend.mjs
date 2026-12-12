@@ -4,9 +4,24 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-export function makeEnv() {
+// opts.bare: 営業台帳を導入する前の既存台帳（案件・協力事業者だけ、古い見出し）を再現する
+export function makeEnv(opts = {}) {
   const props = { SHEET_ID: 'sheet1', PHOTO_FOLDER_ID: 'folder1', CASE_PREFIX: 'MAT', NOTIFY_EMAIL: 'desk@example.com' };
   const rows = { 案件: [], 協力事業者: [] };
+  const hdr = {}; // シート名 -> 見出し行（無ければシートは存在しない）
+  const trashed = [];
+  const mkSheet = (n) => ({
+    appendRow: (r) => { if (hdr[n] === undefined) hdr[n] = r.slice(); else rows[n].push(r); },
+    setFrozenRows() {},
+    getLastColumn: () => (hdr[n] || []).length,
+    getDataRange: () => ({ getValues: () => [hdr[n]].concat(rows[n]) }),
+    getRange: (r, c, nr = 1, nc = 1) => ({
+      getValues: () => [r === 1 ? hdr[n].slice(c - 1, c - 1 + nc) : rows[n][r - 2].slice(c - 1, c - 1 + nc)],
+      setValues: (v) => { if (r === 1) v[0].forEach((x, i) => { hdr[n][c - 1 + i] = x; }); },
+      setValue: (x) => { if (r === 1) hdr[n][c - 1] = x; else { while (rows[n][r - 2].length < c) rows[n][r - 2].push(''); rows[n][r - 2][c - 1] = x; } },
+      setDataValidation() {},
+    }),
+  });
   const files = [];
   const mails = [];
   let locked = false;
@@ -23,17 +38,24 @@ export function makeEnv() {
       base64Decode: (b) => Buffer.from(b, 'base64'),
       newBlob: (bytes, type, name) => ({ bytes, type, name }),
     },
-    SpreadsheetApp: { openById: (id) => { assert.equal(id, 'sheet1'); return { getSheetByName: (n) => ({ appendRow: (r) => rows[n].push(r) }) }; } },
-    DriveApp: { getFolderById: (id) => ({ createFolder: (name) => ({ createFile: (blob) => files.push({ folder: name, ...blob }), getUrl: () => 'https://drive.example/' + name }) }) },
+    SpreadsheetApp: {
+      openById: (id) => { assert.equal(id, 'sheet1'); return { getSheetByName: (n) => (hdr[n] !== undefined ? mkSheet(n) : null), insertSheet: (n) => { rows[n] = []; return mkSheet(n); } }; },
+      newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
+    },
+    DriveApp: { getFolderById: (id) => ({ createFolder: (name) => ({ createFile: (blob) => files.push({ folder: name, ...blob }), getUrl: () => 'https://drive.example/folders/' + name }), setTrashed: () => trashed.push(id) }) },
     MailApp: { sendEmail: (m) => mails.push(m) },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ text: t, setMimeType() { return this; } }) },
   };
   vm.createContext(env);
   vm.runInContext(readFileSync(new URL('../backend/google-apps-script/Code.gs', import.meta.url), 'utf8'), env);
+  // 営業台帳導入後の状態（既定）か、導入前の古い台帳（bare）かを用意する
+  hdr['案件'] = opts.bare ? env.CASE_HEADERS.slice(0, -4) : env.CASE_HEADERS.slice();
+  hdr['協力事業者'] = opts.bare ? env.PARTNER_HEADERS.slice(0, -1) : env.PARTNER_HEADERS.slice();
+  if (!opts.bare) { rows['法人'] = []; rows['営業活動'] = []; rows['報酬台帳'] = []; hdr['法人'] = env.COMPANY_HEADERS.slice(); hdr['営業活動'] = env.ACTIVITY_HEADERS.slice(); hdr['報酬台帳'] = env.FEE_HEADERS.slice(); }
   const post = (obj) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(obj) } }).text);
   // 台帳の列は位置ではなく列名で参照する（列の追加に強くするため）
   const col = (row, header) => row[env.CASE_HEADERS.indexOf(header)];
-  return { env, post, rows, files, mails, props, col };
+  return { env, post, rows, files, mails, props, col, hdr, trashed };
 }
 
 if (process.argv[1] === new URL(import.meta.url).pathname) runTests();
@@ -119,6 +141,202 @@ t('broken JSON returns an error, not an exception', () => {
   const { env } = makeEnv();
   const r = JSON.parse(env.doPost({ postData: { contents: '{bad' } }).text);
   assert.equal(r.ok, false);
+});
+
+// ---------- 営業台帳（法人・営業活動・報酬台帳・案件の連携）----------
+// 架空のデータだけを使う（実在の会社・個人は入れない）
+const J = (v) => JSON.parse(JSON.stringify(v)); // vm 内で作られた値をテスト側の値にそろえる
+const fresh = () => makeEnv();
+const csvA = '法人名,業種区分,所在地(市町),所在地(公開住所),公式URL,公開連絡先(問合せフォームURL/代表電話/メール),営業受付条件,事業内容(要約・管理戸数等は出典に記載がある場合のみ),賃貸管理業者登録番号(出典にある場合のみ),法人番号(確認できた場合のみ),取得元URL,取得日,検証状態(VERIFIED_OFFICIAL/VERIFIED_REGISTRY/PARTIAL),除外,備考\n';
+const csvB = csvA.replace('事業内容(要約・管理戸数等は出典に記載がある場合のみ)', '事業内容(要約)').replace('賃貸管理業者登録番号(出典にある場合のみ)', '宅建業免許番号(出典にある場合のみ)');
+
+t('calcFee_: floor by default, round when asked, integer yen', () => {
+  const { env } = fresh();
+  assert.deepEqual(J(env.calcFee_(1234567, '0.07', 'floor', 0.1)), { ok: true, fee: 86419, tax: 8641, total: 95060 });
+  assert.deepEqual(J(env.calcFee_(1234567, 0.07, 'round', 0.1)), { ok: true, fee: 86420, tax: 8642, total: 95062 });
+  assert.equal(env.calcFee_(1000000, 0.1).fee, 100000);          // 浮動小数点の誤差が出ない
+  assert.equal(env.calcFee_(1000000, 0.1).tax, 10000);           // 税率の既定は 0.10
+  assert.equal(env.calcFee_(999, 0.5, 'floor').fee, 499); assert.equal(env.calcFee_(999, 0.5, 'round').fee, 500);
+});
+t('calcFee_: empty rate is refused as 報酬率未確定, bad amounts are refused', () => {
+  const { env } = fresh();
+  for (const r of ['', undefined, null, 'abc', -1]) assert.deepEqual(J(env.calcFee_(1000000, r, 'floor', 0.1)), { ok: false, error: '報酬率未確定' });
+  assert.equal(env.calcFee_(-5, 0.1).ok, false); assert.equal(env.calcFee_(10.5, 0.1).ok, false);
+});
+t('createFee_ refuses to compute while FEE_RATE is empty, then follows FEE_RATE / FEE_ROUNDING / TAX_RATE', () => {
+  const { env, rows, props } = fresh();
+  const p = { 案件ID: 'MAT-20270101-001', 成約金額: 1234567, 根拠: '(合意の所在を記入)' };
+  assert.equal(env.createFee_(p).error, '報酬率未確定'); assert.equal(rows['報酬台帳'].length, 0);
+  props.FEE_RATE = '0.07'; props.FEE_ROUNDING = 'round';
+  const r = J(env.createFee_(p));
+  assert.equal(r.ok, true); assert.equal(r.id, 'F-0001'); assert.equal(r.fee, 86420);
+  const row = rows['報酬台帳'][0];
+  assert.equal(row[env.FEE_HEADERS.indexOf('報酬額(税込)')], 95062); assert.equal(row[env.FEE_HEADERS.indexOf('状態')], '未請求');
+  assert.equal(env.recordPayment_('F-0001', '2027/02/01', 95062).status, '入金済');
+  assert.equal(env.recordPayment_('F-0001', '2027/02/01', 95000).status, '差異あり');
+  assert.equal(row[env.FEE_HEADERS.indexOf('差異')], -62);
+});
+t('reconcile_: match, shortfall, overpayment, invalid', () => {
+  const { env } = fresh();
+  assert.deepEqual(J(env.reconcile_(110000, 110000)), { ok: true, diff: 0, status: '入金済' });
+  assert.deepEqual(J(env.reconcile_(110000, 109500)), { ok: true, diff: -500, status: '差異あり' });
+  assert.deepEqual(J(env.reconcile_(110000, 111000)), { ok: true, diff: 1000, status: '差異あり' });
+  assert.equal(env.reconcile_(110000, '').ok, false);
+});
+t('duplicate detection: 法人番号, then URL host, then normalised name; addCompany_ returns the existing ID', () => {
+  const { env, rows } = fresh();
+  const first = J(env.addCompany_({ 法人名: 'テスト不動産株式会社', 公式URL: 'https://www.example.com/about', 法人番号: '1234567890123' }));
+  assert.deepEqual(first, { ok: true, id: 'C-0001', duplicate: false });
+  assert.equal(env.findDuplicateCompany_('全然ちがう名前', 'https://other.example.net/', '1234-5678-90123'), 'C-0001');   // 法人番号
+  assert.equal(env.findDuplicateCompany_('別名', 'http://EXAMPLE.com/contact?x=1', ''), 'C-0001');                      // URLのホスト（www・大文字小文字の差を無視）
+  assert.equal(env.findDuplicateCompany_('（株）テスト不動産', '', ''), 'C-0001');                                       // 正規化した名前
+  assert.equal(env.findDuplicateCompany_('ﾃｽﾄ 不動産　株式会社', '', ''), 'C-0001');                                      // 半角・空白
+  assert.equal(env.findDuplicateCompany_('テスト不動産有限会社', '', ''), 'C-0001');
+  assert.equal(env.findDuplicateCompany_('サンプル管理株式会社', 'https://sample.example.org', ''), '');
+  const again = J(env.addCompany_({ 法人名: '(株)テスト不動産' }));
+  assert.deepEqual(again, { ok: true, id: 'C-0001', duplicate: true });
+  assert.equal(rows['法人'].length, 1);
+  assert.equal(env.addCompany_({ 法人名: 'サンプル管理株式会社' }).id, 'C-0002');
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('営業段階')], '未接触');
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('法人名(正規化)')], 'テスト不動産');
+});
+t('CSV import (variants A and B): quoted fields, duplicates and excluded rows are counted', () => {
+  const { env, rows } = fresh();
+  const h = env.COMPANY_HEADERS;
+  const a = csvA +
+    'テスト不動産株式会社,不動産管理,松山市,"愛媛県松山市テスト町1-1\n(架空)",https://www.example.com/,"フォーム https://example.com/contact, 代表 000-0000-0000",要事前連絡,"賃貸管理, 売買仲介(要約, カンマ入り)",(登録番号なし),,https://example.com/src,2027/01/05,VERIFIED_OFFICIAL,,"備考 ""引用"" あり"\r\n' +
+    'サンプル管理有限会社,管理会社,今治市,,https://sample.example.org,,,,,9999999999999,https://example.org/src,2027/01/05,PARTIAL,,\r\n' +
+    '除外テスト株式会社,不動産,新居浜市,,,,,,,,https://example.net/src,2027/01/05,PARTIAL,YES,対象外\r\n' +
+    '(株)テスト不動産,不動産管理,松山市,,https://example.com,,,,,,https://example.com/src2,2027/01/06,PARTIAL,,\r\n';
+  assert.deepEqual(J(env.importCompaniesFromCsv_(a)), { added: 2, duplicates: 1, excluded: 1 });
+  assert.equal(rows['法人'].length, 2);
+  const r = rows['法人'][0];
+  assert.equal(r[h.indexOf('法人名')], 'テスト不動産株式会社');
+  assert.equal(r[h.indexOf('公開連絡先')], 'フォーム https://example.com/contact, 代表 000-0000-0000');
+  assert.match(r[h.indexOf('メモ')], /公開住所：愛媛県松山市テスト町1-1\n\(架空\)/);
+  assert.match(r[h.indexOf('メモ')], /事業内容：賃貸管理, 売買仲介\(要約, カンマ入り\)/);
+  assert.match(r[h.indexOf('メモ')], /備考：備考 "引用" あり/);
+  assert.equal(r[h.indexOf('検証状態')], 'VERIFIED_OFFICIAL');
+  assert.equal(rows['法人'][1][h.indexOf('法人番号')], '9999999999999');
+  assert.ok(!rows['法人'].some((x) => x[h.indexOf('法人名')].includes('除外テスト')));
+  // 変種B（事業内容(要約)／宅建業免許番号）
+  const e2 = fresh();
+  const b = csvB + 'サンプル建設株式会社,施工,大洲市,,https://example.com/b,,,地域の改修(要約),愛媛県知事(1)第00000号,,https://example.com/src,2027/01/05,VERIFIED_REGISTRY,,\n';
+  assert.deepEqual(J(e2.env.importCompaniesFromCsv_(b)), { added: 1, duplicates: 0, excluded: 0 });
+  assert.match(e2.rows['法人'][0][h.indexOf('メモ')], /宅建業免許番号：愛媛県知事\(1\)第00000号/);
+});
+t('validation: 失注 requires 失注理由, stage must be one of the six', () => {
+  const { env, rows } = fresh();
+  assert.deepEqual(J(env.validateCompany_({ 法人名: 'テスト不動産株式会社', 営業段階: '失注' })), ['失注理由']);
+  assert.deepEqual(J(env.validateCompany_({ 法人名: 'テスト不動産株式会社', 営業段階: '失注', 失注理由: '他社と契約済み' })), []);
+  assert.deepEqual(J(env.validateCompany_({ 法人名: 'x', 営業段階: '謎' })), ['営業段階']);
+  for (const s of ['未接触', '接触済み', '返信あり', '商談', '案件相談']) assert.deepEqual(J(env.validateCompany_({ 法人名: 'x', 営業段階: s })), []);
+  assert.deepEqual(J(env.COMPANY_STAGES), ['未接触', '接触済み', '返信あり', '商談', '案件相談', '失注']);
+  env.addCompany_({ 法人名: 'テスト不動産株式会社' });
+  const bad = J(env.updateCompany_('C-0001', { 営業段階: '失注' }));
+  assert.equal(bad.ok, false); assert.deepEqual(bad.fields, ['失注理由']);
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('営業段階')], '未接触');
+  assert.equal(env.updateCompany_('C-0001', { 営業段階: '失注', 失注理由: '他社と契約済み', 担当者: '担当A' }).ok, true);
+  const r = rows['法人'][0];
+  assert.equal(r[env.COMPANY_HEADERS.indexOf('営業段階')], '失注');
+  assert.match(r[env.COMPANY_HEADERS.indexOf('担当変更履歴')], /\(未設定\)→担当A/);
+});
+t('outbound activity requires an approver; inbound does not; IDs are sequential', () => {
+  const { env, rows } = fresh();
+  env.addCompany_({ 法人名: 'テスト不動産株式会社' });
+  const a = { 法人ID: 'C-0001', 担当者: '担当A', 手段: 'メール', 内容要約: '初回のご案内（架空）' };
+  const bad = J(env.recordActivity_(a));
+  assert.equal(bad.ok, false); assert.deepEqual(bad.fields, ['承認者']);
+  assert.equal(rows['営業活動'].length, 0);
+  assert.equal(env.recordActivity_({ ...a, 承認者: '   ' }).ok, false);
+  const ok = J(env.recordActivity_({ ...a, 承認者: '承認者B' }));
+  assert.deepEqual(ok, { ok: true, id: 'A-00001' });
+  const row = rows['営業活動'][0];
+  assert.equal(row[env.ACTIVITY_HEADERS.indexOf('承認者')], '承認者B'); assert.match(row[env.ACTIVITY_HEADERS.indexOf('承認日時')], /^\d{4}\/\d\d\/\d\d /);
+  assert.equal(env.recordActivity_({ ...a, inbound: true, 内容要約: '先方からの返信' }).id, 'A-00002');
+  assert.deepEqual(J(env.recordActivity_({ ...a, 手段: 'FAX', 承認者: 'B' }).fields), ['手段']);
+  assert.deepEqual(J(env.recordActivity_({ ...a, 法人ID: 'C-0099', 承認者: 'B' }).fields), ['法人ID']);
+  // 台帳連動：最終接触日と営業段階
+  env.recordActivityAndUpdateCompany_({ ...a, 承認者: 'B', 次回行動: '電話', 次回行動日: '2027/02/01' });
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('営業段階')], '接触済み');
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('次回行動日')], '2027/02/01');
+});
+t('ref=C-xxxx on doPost links 法人ID into the case row (only for an existing company)', () => {
+  const { env, post, rows, col } = fresh();
+  env.addCompany_({ 法人名: 'テスト不動産株式会社' });
+  const entry = 'utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref=C-0001 | landing=/repair/ | referrer=https://example.com/';
+  const r = post({ ...base, business_line: 'repair_desk', entry, offer: 'first' });
+  assert.equal(r.ok, true);
+  const row = rows['案件'][0];
+  assert.equal(col(row, '法人ID'), 'C-0001'); assert.equal(col(row, '営業経路'), 'utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref=C-0001');
+  assert.equal(col(row, '営業段階'), '案件相談'); assert.equal(col(row, '施工パートナーID'), '');
+  assert.equal(col(row, '流入元'), entry);
+  assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('営業段階')], '案件相談');
+  post({ ...base, entry: 'ref=C-0042' });                       // 存在しない法人ID：リンクしない（経路は残す）
+  assert.equal(col(rows['案件'][1], '法人ID'), ''); assert.equal(col(rows['案件'][1], '営業経路'), 'ref=C-0042');
+  post({ ...base, entry: 'utm_source=sales&ref=テスト' });       // パターン外
+  assert.equal(col(rows['案件'][2], '法人ID'), '');
+  post({ ...base });                                           // 流入元なし
+  assert.equal(col(rows['案件'][3], '営業経路'), '');
+  assert.deepEqual(J(env.deriveSalesRoute_({ entry: 'utm_source=email&utm_campaign=x | landing=/' })), { text: 'utm_source=email&utm_campaign=x', ref: '' });
+});
+t('doPost never returns company / fee / activity data and has no read route', () => {
+  const { env, post, rows } = fresh();
+  env.addCompany_({ 法人名: 'テスト不動産株式会社', 公式URL: 'https://example.com' });
+  props_ok(env);
+  for (const body of [
+    { ...base, entry: 'ref=C-0001' },
+    { formType: 'companies' }, { formType: 'fees' }, { formType: 'activities' }, { formType: 'case', action: 'list', sheet: '法人' }, { action: 'read', sheet: '報酬台帳' }, { ref: 'C-0001' },
+  ]) {
+    const text = JSON.stringify(post(body));
+    assert.ok(!/テスト不動産|example\.com|C-0001|F-0001|報酬|法人/.test(text), text);
+  }
+  assert.deepEqual(Object.keys(post({ ...base })).sort(), ['caseId', 'ok']);
+  assert.deepEqual(Object.keys(post({ formType: 'x' })).sort(), ['error', 'ok']);
+  assert.ok(!/テスト不動産|C-0001/.test(env.doGet().text));
+  assert.equal(rows['法人'].length, 1);
+  function props_ok(e) { assert.equal(typeof e.doGet, 'function'); }
+});
+t('setupSales is idempotent and upgrades a legacy ledger without touching existing columns', () => {
+  const { env, hdr, props } = makeEnv({ bare: true });
+  const legacy = hdr['案件'].slice();
+  assert.equal(hdr['法人'], undefined);
+  env.setupSales(); env.setupSales();
+  assert.deepEqual(hdr['案件'].slice(0, legacy.length), legacy);
+  assert.deepEqual(hdr['案件'], env.CASE_HEADERS);
+  assert.deepEqual(hdr['法人'], env.COMPANY_HEADERS); assert.deepEqual(hdr['営業活動'], env.ACTIVITY_HEADERS); assert.deepEqual(hdr['報酬台帳'], env.FEE_HEADERS);
+  assert.equal(hdr['協力事業者'].at(-1), '状態');
+  assert.equal(props.FEE_RATE, undefined);                     // 報酬率は勝手に設定しない
+});
+t('CASE_HEADERS: new columns are appended at the END; sales stages cover the full pipeline', () => {
+  const { env } = fresh();
+  assert.deepEqual(J(env.CASE_HEADERS.slice(-4)), ['法人ID', '施工パートナーID', '営業段階', '営業経路']);
+  assert.equal(env.CASE_HEADERS.indexOf('対応状況'), 26); assert.equal(env.CASE_HEADERS[env.CASE_HEADERS.length - 5], 'メモ');
+  assert.deepEqual(J(env.SALES_CASE_STAGES), ['案件相談', '施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金', '失注']);
+  for (const k of Object.keys(env.STAGE_MAP)) { assert.ok(env.CASE_STAGES.includes(k), k); assert.ok(env.SALES_CASE_STAGES.includes(env.STAGE_MAP[k]), k); }
+  assert.deepEqual(J(env.PARTNER_STATUSES), ['INTERVIEW_PENDING', 'YELLOW', 'GREEN', 'RED', 'TEST_READY']);
+});
+t('new partner registrations start as INTERVIEW_PENDING', () => {
+  const { post, rows, env } = fresh();
+  post({ formType: 'partner', p_company: '草刈りテスト', p_name: '佐藤', p_tel: '0899000000', p_email: 'a@example.com', p_trades: ['草刈り・外回り'] });
+  assert.equal(rows['協力事業者'][0][env.PARTNER_HEADERS.indexOf('状態')], 'INTERVIEW_PENDING');
+});
+t('purgeOldPhotos_ is a dry run by default; only closed, old cases are trashed when dryRun=false', () => {
+  const { env, post, rows, trashed } = fresh();
+  post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });
+  post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });
+  const h = env.CASE_HEADERS;
+  rows['案件'][0][h.indexOf('対応状況')] = '写真報告'; rows['案件'][0][h.indexOf('受付日時')] = '2020/01/10 10:00:00';
+  // 2件目は古くても未完了 → 対象外
+  rows['案件'][1][h.indexOf('受付日時')] = '2020/01/10 10:00:00';
+  assert.equal(env.purgeOldPhotos_().ok, false);                       // 期間未設定（要確認）のままでは何もしない
+  const dry = J(env.purgeOldPhotos_(24));
+  assert.equal(dry.dryRun, true); assert.equal(dry.count, 1); assert.equal(trashed.length, 0);
+  assert.equal(J(env.purgeOldPhotos_(24, true)).dryRun, true); assert.equal(trashed.length, 0);
+  const real = J(env.purgeOldPhotos_(24, false));
+  assert.equal(real.dryRun, false); assert.equal(trashed.length, 1);
+  assert.match(rows['案件'][0][h.indexOf('写真フォルダ')], /^\(削除済み/);
+  assert.equal(J(env.purgeOldPhotos_(24, false)).count, 0);
 });
 console.log(`backend tests passed: ${passed}`);
 }
