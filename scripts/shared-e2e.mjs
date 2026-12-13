@@ -347,8 +347,8 @@ await step('10-1', '管理者(PC)', '別ブラウザで取り込み → 完了�
   const t = await toastText(page.admin); assert.match(t, /2件を取り込みました/);
   await page.admin.reload(); await settle(page.admin);
   const u = await bodyText(page.admin); assert.match(u, /完了報告（写真あり）/); assert.match(u, /報告：質問／引き渡し後の質問/);
-  const m = masterRow(caseNo); assert.ok(String(m['完了（completed_at）']).length > 3);
-  return t + '／台帳 完了（completed_at）=' + m['完了（completed_at）'] + '。段階は管理者が決めるため「' + m['営業段階'] + '」のまま';
+  const m = masterRow(caseNo); assert.equal(String(m['完了（completed_at）'] || ''), '');     // パートナーの完了報告では、台帳の完了日は入らない（管理者が「施工完了」を押す）
+  return t + '／台帳 完了（completed_at）は空のまま。段階は管理者が決めるため「' + m['営業段階'] + '」のまま';
 });
 await step('10-2', '管理者(PC)', '「案件」画面で「成約にする」（成約金額480000・税抜）', '「成約にしました」。段階=成約', async () => {
   await adminGo('cases');

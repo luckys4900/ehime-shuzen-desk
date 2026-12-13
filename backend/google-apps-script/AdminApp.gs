@@ -180,7 +180,7 @@ function caseView_(r, ctx, coById) {
   var next = { '案件相談': '施工パートナーに割り当てる', '施工側確認': 'パートナーの回答を待つ（取り込みボタンで確認）', '現地調査': 'パートナーの見積を待つ', '見積提出': '見積の返事を確認し、成約か失注を記録する', '成約': '施工の完了を確認して「施工完了」にする', '施工完了': '報酬を作る', '報酬請求': '入金を記録する', '報酬入金': '完了', '失注': '' }[st] || '';
   var fee = ctx.fees.filter(function (f) { return String(f.o['案件ID']) === String(o['案件番号']) && String(f.o['状態']) !== '取消'; })[0];
   return { version: caseVersion_(o), no: String(o['案件番号']), company: String(c['法人名'] || o['会社名'] || ''), companyId: String(o['法人ID'] || ''), area: String(o['物件エリア'] || ''), stage: st, next: next, partnerId: String(o['施工パートナーID'] || ''), consent: truthy_(o['顧客同意(共有)']), quote: o['見積金額'] === '' ? null : Number(o['見積金額']), won: truthy_(o['成約']), amount: o['成約金額'] === '' ? null : Number(o['成約金額']),
-    wonDate: dayOrBlank_(o['発注（ordered_at）']), completedAt: dayOrBlank_(o['完了（completed_at）']), memo: cardTrunc_(String(o['メモ'] || ''), 400), consultation: cardTrunc_(String(o['相談内容'] || ''), 120), work: cardTrunc_(String(o['相談内容'] || ''), 200), partnerName: partnerLabel_(o['施工パートナーID']), feeId: fee ? String(fee.o['報酬ID']) : '', received: dayOrBlank_(o['受付日時']), service: String(o['サービス'] || '') };
+    wonDate: dayOrBlank_(o['発注（ordered_at）']), completedAt: dayOrBlank_(o['完了（completed_at）']), memo: cardTrunc_(String(o['メモ'] || ''), 400), consultation: cardTrunc_(String(o['相談内容'] || ''), 120), work: cardTrunc_(String(o['相談内容'] || ''), 200), partnerName: partnerLabel_(o['施工パートナーID']), feeId: fee ? String(fee.o['報酬ID']) : '', partnerCompleted: st === '成約' && !String(o['完了（completed_at）'] || '').trim() && (ctx.hist || []).some(function (h) { return String(h.o['対象シート']) === '案件' && String(h.o['対象ID']) === String(o['案件番号']) && String(h.o['項目']) === 'パートナー完了報告日'; }), received: dayOrBlank_(o['受付日時']), service: String(o['サービス'] || '') };
 }
 /** パートナーの表示名（IDではなく、屋号） */
 function partnerLabel_(pid) {
@@ -452,7 +452,7 @@ function adminCreateCase(replyId) {
 // ---- 案件・商談・見積・成約 ----
 function adminCases() {
   requireRole_('ADMIN');
-  var cx = { fees: T_('報酬台帳') }, cos = byKey_(T_('法人'), '法人ID');
+  var cx = { fees: T_('報酬台帳'), hist: T_(HISTORY_SHEET) }, cos = byKey_(T_('法人'), '法人ID');
   var items = T_('案件').filter(function (r) { return String(r.o['法人ID'] || '').trim() || String(r.o['営業段階']) !== '案件相談' || true; }).map(function (r) { return caseView_(r, cx, cos); });
   var partners = T_('協力事業者').map(function (r) { return { id: String(r.o['受付番号']), name: String(r.o['会社名・屋号']), status: String(r.o['状態'] || ''), statusLabel: PARTNER_STATUS_LABEL_[String(r.o['状態'] || '')] || String(r.o['状態'] || ''), email: String(r.o['メールアドレス'] || ''), ok: P_PARTNER_OK.indexOf(String(r.o['状態'])) >= 0 }; });
   return plain_({ ok: true, items: items.reverse(), stages: SALES_CASE_STAGES, partners: partners });

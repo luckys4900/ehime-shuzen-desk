@@ -563,7 +563,9 @@ function applyPartnerAnswer_(r, no, id, now) {
     else if (r.value === '着工') { if (!String(f.row.o['着工（work_start_at）'] || '').trim()) setCol('着工（work_start_at）', nowS); }
     note(r.value + (r.memo ? '／' + r.memo : ''));
   } else if (r.kind === '完了') {
-    setCol('完了（completed_at）', nowS); if (r.photoUrl) setCol('写真報告（report_at）', nowS);
+    // 台帳の完了日・段階は、パートナーの報告では変えない（管理者が確認して「施工完了」にしたときだけ入る）。報告は履歴と案件メモに残す
+    if (r.photoUrl) setCol('写真報告（report_at）', nowS);
+    recordHistory_('案件', no, 'パートナー完了報告日', '', dayStr_(now) + (r.photoUrl ? '・完了写真あり' : '・写真なし（メモのみ）'), 'パートナー取込', '回答 ' + id + '：パートナーの完了報告（台帳の完了日は変えていません）', now);
     note('完了報告' + (r.photoUrl ? '・完了写真あり（' + r.photoUrl + '）' : '') + (r.memo ? '／' + r.memo : '') + '。施工完了にするかは管理画面で確認する');
   } else if (r.kind === '報告') note(r.value + '／' + r.memo);
   recordHistory_('案件', no, 'パートナー回答 ' + id, '', r.kind + '：' + str_(r.value, 60), 'パートナー取込', '回答の取り込み', now);

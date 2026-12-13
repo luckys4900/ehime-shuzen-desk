@@ -391,7 +391,7 @@ export function runAdminTests(t0, assert) {
     const row = x.rowsOf('案件')[0];
     assert.equal(row['見積金額'], ''); assert.equal(row['営業段階'], '現地調査'); assert.equal(x.rowsOf('判断履歴').filter((h) => h['項目'] === 'パートナー提示額').length, 1);        // パートナーの金額は台帳の見積を変えない（提示額として記録するだけ）
     assert.equal(x.J(x.env.adminQuote(no, 1200000)).ok, true); assert.equal(x.rowsOf('案件')[0]['営業段階'], '見積提出');             // 管理者が採用して初めて見積になる
-    assert.ok(true); assert.ok(row['対応可否回答（feasibility_at）']); assert.ok(row['現調日確定（site_visit_scheduled_at）']); assert.ok(row['完了（completed_at）']); assert.ok(row['写真報告（report_at）']);
+    assert.ok(true); assert.ok(row['対応可否回答（feasibility_at）']); assert.ok(row['現調日確定（site_visit_scheduled_at）']); assert.equal(row['完了（completed_at）'], ''); assert.ok(row['写真報告（report_at）']);
     assert.ok(String(row['メモ']).includes('パートナー回答（報告）：質問'));
     assert.equal(x.state.formulas.length, 0);                                              // 数式として書かれない
     assert.equal(x.rowsOf('判断履歴').filter((h) => /^パートナー回答 ANS-/.test(h['項目'])).length, 7);
@@ -548,6 +548,21 @@ export function runAdminTests(t0, assert) {
     const y = fresh(); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const n2 = caseOf(y); setupPartner(y); y.env.adminAssign(n2, 'PTN-20261201-001', '', '不要', ''); y.env.adminLost(n2, '顧客が見送りを決めたため');
     y.mock.book(PARTNER_SHEET).rows['担当案件'][0][y.env.P_CASE_HEADERS.indexOf('状態')] = '回答待ち'; partnerRow(y, { 回答ID: 'ANS-P5-0005', 案件番号: n2, 種別: '報告', 値: '質問', メモ: '失注後' });
     assert.match(y.J(y.env.adminPullPartner()).details[0].error, /受付不可（失注）/);
+  });
+  t('p5 replay: a partner (even forged, status reopened, future 日時) completion report after 成約 never sets completed_at or the stage; it is recorded as パートナー完了報告日, the card flags it, only adminCompleted completes, fees need that', () => {
+    const x = fresh(); x.env.adminSaveFee('0.10', '0.10', 'floor'); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x); x.env.adminAssign(no, 'PTN-20261201-001', '', '不要', '');
+    x.env.adminQuote(no, 1000000); x.env.adminWon(no, 1000000, '2026/12/12');
+    x.mock.book(PARTNER_SHEET).rows['担当案件'][0][x.env.P_CASE_HEADERS.indexOf('状態')] = '回答待ち';
+    partnerRow(x, { 回答ID: 'ANS-P5-0001', 案件番号: no, 種別: '見積', 値: '1', 金額: 1, 日時: '2099/01/01 00:00:00' });
+    partnerRow(x, { 回答ID: 'ANS-P5-0002', 案件番号: no, 種別: '完了', 値: '完了', メモ: '完了しました', 写真フォルダURL: 'https://drive.example.com/folders/done', 日時: '2099/01/01 00:00:00' });
+    const r = x.J(x.env.adminPullPartner()); assert.equal(r.imported, 1); assert.equal(r.errors, 1);
+    const o = x.rowsOf('案件')[0]; assert.equal(o['営業段階'], '成約'); assert.equal(o['見積金額'], 1000000); assert.equal(o['完了（completed_at）'], '');
+    assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === 'パートナー完了報告日' && /完了写真あり/.test(h['変更後'])));
+    const k = x.J(x.env.adminCases()).items[0]; assert.equal(k.partnerCompleted, true);
+    const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8'); assert.ok(html.includes('パートナーから完了報告あり — 確認して『施工完了』を押してください'));
+    assert.equal(x.J(x.env.adminFeeCreate(no)).error, 'completion_required');                                         // 管理者の確認前は、報酬を作れない
+    assert.equal(x.J(x.env.adminCompleted(no)).ok, true); assert.equal(x.rowsOf('案件')[0]['営業段階'], '施工完了'); assert.ok(x.rowsOf('案件')[0]['完了（completed_at）']);
+    assert.equal(x.J(x.env.adminFeeCreate(no)).ok, true); assert.equal(x.J(x.env.adminCases()).items[0].partnerCompleted, false);
   });
   t('M3 the partner sheet gets only allowlisted, masked text before consent: unreadable 物件エリア is left EMPTY; phone with ー, kanji-numeral addresses, LINE IDs and 様／様方 names are masked', () => {
     const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); setupPartner(x);

@@ -507,6 +507,7 @@ function caseCard(k, d) {
   var card = h('div', { class: 'card' });
   card.appendChild(h('div', { class: 'row between' }, h('b', { text: k.no }), badge(k.stage, k.stage === '失注' ? 'bad' : 'info')));
   card.appendChild(h('p', null, k.company + '／' + k.area)); card.appendChild(pipeline(CASE_STAGES, k.stage));
+  if (k.partnerCompleted) card.appendChild(h('p', { class: 'status warn', role: 'note', text: 'パートナーから完了報告あり — 確認して『施工完了』を押してください' }));
   card.appendChild(h('p', { class: 'muted', text: k.consultation })); card.appendChild(h('p', null, h('b', { text: '次の対応：' }), k.next || '—'));
   card.appendChild(h('p', { class: 'muted', text: '見積 ' + yen(k.quote) + '／成約 ' + yen(k.amount) + (k.partnerId ? '／担当 ' + (k.partnerName || '（パートナー）') : '') + (k.consent ? '／顧客同意あり' : '') }));
   var row = h('div', { class: 'row' });
