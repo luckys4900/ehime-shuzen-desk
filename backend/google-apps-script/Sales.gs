@@ -54,12 +54,28 @@ function importProspectScores_(csvText, now) {
 /** 規約確認の値（OK／NO_TERMS_PAGE／RESTRICTED／FETCH_FAILED。空＝未実施）。不正なら null */
 function termsCodeOf_(v) { var s = nfkc_(str_(v, 30)).trim().toUpperCase(); if (!s) return ''; return TERMS_CODES.indexOf(s) >= 0 ? s : null; }
 var TERMS_LABEL_ = { OK: '確認済み・制限なし', NO_TERMS_PAGE: '規約ページなし（確認した範囲）', RESTRICTED: '制限あり', FETCH_FAILED: '取得できず（人が画面で確認）', '': '未確認' };
-/** その文面に効く規約確認：文面（監査の行）の値があればそれ、なければ会社の評価の値 */
+/** 規約確認の厳しさの順（大きいほど厳しい）：RESTRICTED > FETCH_FAILED > 未確認 > NO_TERMS_PAGE > OK */
+var TERMS_RANK_ = { RESTRICTED: 5, FETCH_FAILED: 4, '': 3, NO_TERMS_PAGE: 2, OK: 1 };
+/** 複数の値（会社の評価・文面）のうち、最も厳しいもの。値が書かれていない（空）ものは、無いものとして数え、すべて空のときだけ未確認 */
+function termsMostRestrictive_(list) {
+  var best = null;
+  list.forEach(function (x) { var c = termsCodeOf_(x.code) || ''; if (!c) return; if (!best || TERMS_RANK_[c] > TERMS_RANK_[best.code]) best = { code: c, note: x.note || '' }; });
+  return best || { code: '', note: '' };
+}
+/** その文面に効く規約確認：会社の評価の値と、文面（監査の行）の値のうち、最も厳しいもの */
 function termsEffective_(a, ev) {
-  var ac = a ? String(a.o['規約確認'] || '').trim() : '', ec = ev ? String(ev['規約確認'] || '').trim() : '';
-  var code = termsCodeOf_(ac) || termsCodeOf_(ec) || '';
-  var note = code && ac && termsCodeOf_(ac) === code ? String(a.o['規約確認メモ'] || '') : (ev ? String(ev['規約確認メモ'] || '') : '');
-  return { code: code, note: note };
+  return termsMostRestrictive_([{ code: ev ? ev['規約確認'] : '', note: ev ? String(ev['規約確認メモ'] || '') : '' }, { code: a ? a.o['規約確認'] : '', note: a ? String(a.o['規約確認メモ'] || '') : '' }]);
+}
+/** 使う時点（下書き・送信の記録・今日の営業）での承認の再確認。承認のあとに、規約確認・送付保留・ゲート・施工パートナー側・除外などで条件を満たさなくなっていたら、承認を「要再確認」にして、理由を返す（無ければ ''） */
+function revalidateApproval_(cid, ch, now) {
+  now = now || new Date();
+  var a = latestAudit_(cid, ch), ev = latestEvals_()[cid];
+  if (!a || String(a.o['承認']) !== '承認済み') return '';
+  var p = approveProblem_(cid, ch, a, ev);
+  if (!p) return '';
+  withLock_(function () { var t = mustTable_(AUDIT_SHEET); setCellByName_(t.sheet, t.headers, a.n, '承認', '要再確認'); });
+  recordHistory_('文面監査', cid, '承認の無効化', '承認済み', '要再確認', currentUser_(), '使う時点の再確認で、条件を満たさなくなっていた：' + p, now);
+  return p;
 }
 /** 規約確認による承認の可否（承認できない理由。無ければ ''） */
 function termsProblem_(company, a, ev) {
@@ -98,6 +114,10 @@ function importProspectRow_(o, now) {
   PROSPECT_SCORE_COLS_.forEach(function (k) { if (k !== '合計') ev[k] = o[k] === '' || o[k] === undefined ? '' : num_(o[k]); });
   var prevEv = latestEvals_()[cid];
   withLock_(function () { var t = mustTable_(PROSPECT_SHEET); ev['評価ID'] = nextSeqId_('E', 5); appendObj_(t.sheet, t.headers, ev); });
+  if (prevEv && (String(prevEv['規約確認'] || '') !== tc || String(prevEv['規約確認メモ'] || '') !== str_(o['terms_check_note'], 300))) {       // 規約確認の値かメモが変わった：「規約ページなし」の人の確認は無効（確認は評価ごとに1回）。OK 以外になったら、承認も無効
+    if (String(f.row.o['規約ページなし確認'] || '').trim()) withLock_(function () { setCellByName_(f.table.sheet, f.table.headers, f.row.n, '規約ページなし確認', ''); });
+    if (tc !== 'OK') invalidateApprovals_(cid, '規約確認が変わったため（' + (tc || '未確認') + '）', now);
+  }
   if (prevEv && (String(prevEv['ゲート']) !== ev['ゲート'] || String(prevEv['推奨チャネル']) !== ev['推奨チャネル'] || String(prevEv['根拠URL']) !== ev['根拠URL'])) invalidateApprovals_(cid, '会社の評価（ゲート・チャネル・根拠）が変わったため', now);
   if (!blocked) {      // 拒否・除外した会社の状態は触らない。段階・次回行動・承認にも触らない（承認は人だけ）
     var cur = f.row.o, patch = { 'スコア合計': total, 'スコア根拠': cardTrunc_(ev['営業する理由'], 300), '優先度': ev['優先順位'] };
@@ -252,6 +272,7 @@ function draftApprovedEmail_(cid, now) {
   var t = outreachText_(cid, 'email');
   if (!t.ok) return t;
   if (!t.approved) return fail_('not_approved', 'この文面はまだ承認されていません（先に承認してください）');
+  var rvE = revalidateApproval_(cid, 'email', now); if (rvE) return fail_('approval_invalid', '承認が無効になりました（要再確認）：' + rvE);
   var c = findCompanyById_(cid).row.o;
   var stop = outreachStopNow_(c, now); if (stop) return fail_('outreach_stopped', stop);
   var pre = sendPrereqProblem_(now); if (pre) return fail_('prereq', pre);
@@ -269,6 +290,7 @@ function recordFormSent_(cid, opts, now) {
   var c = f.row.o, t = outreachText_(cid, 'form');
   if (!t.ok) return t;
   if (!t.approved) return fail_('not_approved', 'この会社のフォーム文面はまだ承認されていません。承認してから送ってください');
+  var rvF = revalidateApproval_(String(c['法人ID']), 'form', now); if (rvF) return fail_('approval_invalid', '承認が無効になりました（要再確認）：' + rvF);
   if (!httpsUrl_(c['問い合わせフォームURL'])) return fail_('no_form_url', '問い合わせフォームのURLが未登録です（「フォームを開く」の前に登録してください）');
   if (t.problems.length) return fail_('body', '文面に問題があります：' + t.problems.join('／'));
   var next = str_(opts.nextDate, 20).trim() || dayStr_(new Date(now.getTime() + 7 * 86400000));
@@ -732,6 +754,9 @@ function correctCase_(no, field, newValue, reason, now) {
     if (field === '見積金額' || field === '成約金額') { newV = yen_(newValue); if (newV === null) return fail_('invalid', YEN_ERROR); col = field; oldV = o[field]; }
     else if (field === '成約日' || field === '完了日') { newV = str_(newValue, 20).replace(/-/g, '/'); if (!realDate_(newV)) return fail_('invalid', '日付は実在する日付で入れてください'); col = field === '成約日' ? '発注（ordered_at）' : '完了（completed_at）'; oldV = o[col] ? dayStr_(cellDate_(o[col]) || now) : ''; }
     else { newV = str_(newValue, 20); if (SALES_CASE_STAGES.indexOf(newV) < 0) return fail_('invalid', '段階が不正です'); col = '営業段階'; oldV = stage; }
+    var holdC = caseHoldReason_(o);
+    if (holdC && !(field === '営業段階' && ['案件相談', '失注'].indexOf(newV) >= 0)) return fail_('case_hold', holdC);       // 保留中・対象外の案件は、「訂正」でも先へ進めない
+    if (field === '営業段階' && STAGE_ORDER_.indexOf(newV) >= STAGE_ORDER_.indexOf('成約') && (yen_(o['成約金額']) === null || !truthy_(o['成約']))) return fail_('contract_required', '成約以降への訂正は、成約金額と成約の記録が必要です（先に「成約にする」から記録します）');
     if (field === '成約金額' && STAGE_ORDER_.indexOf(stage) < STAGE_ORDER_.indexOf('成約')) return fail_('invalid', 'まだ成約していません（成約は「成約にする」で記録します）');
     if (field === '完了日' && STAGE_ORDER_.indexOf(stage) < STAGE_ORDER_.indexOf('施工完了')) return fail_('invalid', 'まだ施工完了ではありません');
     if (String(oldV) === String(newV)) return fail_('invalid', '値が変わっていません');
@@ -839,14 +864,19 @@ function ensureCandidateTable_() { ensureSheet_(SpreadsheetApp.openById(prop_('S
 var SEND_PREREQS_ = [['operator', '運営者情報'], ['domain', 'ドメイン'], ['terms', '事業条件確定'], ['expert', '専門家確認'], ['startdate', '営業開始日（2027/01/06以降）'], ['google', 'Google実環境検証'], ['owner', 'オーナー承認']];
 var SEND_START_MIN_ = '2027/01/06';
 function sendPrereqMap_() { var m = {}; try { m = JSON.parse(String(prop_('SEND_PREREQS', '{}'))) || {}; } catch (e) { m = {}; } return m; }
+/** 「いま」：送付の前提条件（営業開始日）の判定に使う時刻。試験では差し替える（本番は差し替えない） */
+function sendNow_() { return new Date(); }
 function sendPrereqState_(now) {
-  var m = sendPrereqMap_();
+  var m = sendPrereqMap_(), today = dayStr_(sendNow_());
   var items = SEND_PREREQS_.map(function (p) {
     var d = String(m[p[0]] || ''), ok = !!d && realDate_(d);
-    if (ok && p[0] === 'startdate' && d < SEND_START_MIN_) return { key: p[0], label: p[1], date: d, checked: true, ok: false, note: '営業開始日は ' + SEND_START_MIN_ + ' 以降です' };       // 確認の日付が、営業開始日（2027/01/06）より前なら、確認済みとは扱わない
+    if (ok && p[0] === 'startdate') {         // 営業開始日：2027/01/06 以降の日付で、しかも今日（日本時間）がその日以降になって初めて有効
+      if (d < SEND_START_MIN_) return { key: p[0], label: p[1], date: d, checked: true, ok: false, note: '営業開始日は ' + SEND_START_MIN_ + ' 以降です' };
+      if (today < d) return { key: p[0], label: p[1], date: d, checked: true, ok: false, note: '営業開始日（' + d + '）まで送れません' };
+    } else if (ok && d > today) return { key: p[0], label: p[1], date: d, checked: true, ok: false, note: '確認した日付が未来です（' + d + '）' };
     return { key: p[0], label: p[1], date: ok ? d : '', checked: ok, ok: ok, note: '' };
   });
-  return { items: items, allOk: items.every(function (i) { return i.ok; }), missing: items.filter(function (i) { return !i.ok; }).map(function (i) { return i.label; }) };
+  return { items: items, allOk: items.every(function (i) { return i.ok; }), missing: items.filter(function (i) { return !i.ok; }).map(function (i) { return i.label + (i.note && i.date ? '（' + i.note + '）' : ''); }) };
 }
 /** 送ってはいけない理由（無ければ ''）。前提条件に未確認が1つでもあれば理由を返す */
 function sendPrereqProblem_(now) {
@@ -862,6 +892,7 @@ function setSendPrereq_(key, checked, date, now) {
   if (checked) {
     if (!d || !realDate_(d)) return fail_('invalid', '確認した日付（yyyy/MM/dd）を入れてください');
     if (key === 'startdate' && d < SEND_START_MIN_) return fail_('invalid', '営業開始日は ' + SEND_START_MIN_ + ' 以降の日付にしてください');
+    if (key !== 'startdate' && d > dayStr_(sendNow_())) return fail_('invalid', '確認した日付は、今日以前にしてください（未来の日付は入れられません）');
     m[key] = d;
   } else delete m[key];
   props_().setProperty('SEND_PREREQS', JSON.stringify(m));
@@ -883,6 +914,11 @@ function setCaseIndividual_(no, flag, now) {
   var f = findCaseRow_(no); if (!f) return fail_('not_found', '案件が見つかりません');
   var who = whoHuman_(); if (!who) return fail_('no_approver', '操作している人を特定できません');
   withLock_(function () { setCaseCell_(findCaseRow_(no), '個人物件', flag ? 'TRUE' : ''); });
+  var pid0 = String(f.row.o['施工パートナーID'] || '').trim();
+  if (flag && pid0 && !truthy_(f.row.o['個人物件'])) {       // すでに割り当て済み：パートナー用シートの行を閉じ、写真リンクと個人に関わる欄を消し、Drive共有の解除タスクを作る
+    partnerIdsForCase_(no, pid0).forEach(function (q) { var s = partnerSheetOfPid_(q); if (s) closeSheetRow_(s, no, q === pid0 ? '取消' : '', true); createDriveUnshareTask_(no, q, '個人所有物件・入居者宅として保留にしたため', now || new Date()); });
+    logHistory_('案件', String(no), 'パートナー用シートの状態', '', '取消', '個人所有物件・入居者宅の確認が済むまで、パートナーへの共有を止めた', now || new Date());
+  }
   logHistory_('案件', String(no), '個人所有物件・入居者宅', truthy_(f.row.o['個人物件']) ? '該当' : '', flag ? '該当（確認が済むまで保留）' : '該当しない', '法人経由の個人所有物件・入居者宅の扱い', now || new Date());
   return { ok: true };
 }
@@ -921,10 +957,10 @@ function rankCompareFromRow_(o) {
 // =====================================================================
 /** 会社単位の規約確認（評価の値、無ければ文面監査の値）。{code, note, label} */
 function companyTerms_(cid, ev, auditsOfCompany) {
-  var code = ev ? termsCodeOf_(ev['規約確認']) || '' : '', note = code ? String(ev['規約確認メモ'] || '') : '';
-  if (!code) ['email', 'form', 'phone'].some(function (ch) { var a = auditsOfCompany && auditsOfCompany[ch]; var c = a ? termsCodeOf_(a.o['規約確認']) || '' : ''; if (c) { code = c; note = String(a.o['規約確認メモ'] || ''); return true; } return false; });
-  var base = TERMS_LABEL_[code];
-  return { code: code, note: note, label: code === 'RESTRICTED' ? '制限あり（' + (note || '理由の記載なし') + '）' : base };
+  var list = [{ code: ev ? ev['規約確認'] : '', note: ev ? String(ev['規約確認メモ'] || '') : '' }];
+  ['email', 'form', 'phone'].forEach(function (ch) { var a = auditsOfCompany && auditsOfCompany[ch]; if (a) list.push({ code: a.o['規約確認'], note: String(a.o['規約確認メモ'] || '') }); });
+  var e = termsMostRestrictive_(list);
+  return { code: e.code, note: e.note, label: e.code === 'RESTRICTED' ? '制限あり（' + (e.note || '理由の記載なし') + '）' : TERMS_LABEL_[e.code] };
 }
 function confirmNoTerms_(cid, now) {
   now = now || new Date();

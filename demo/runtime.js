@@ -24,7 +24,7 @@
   // パートナー側は、同じスプレッドシートを自分（パートナー本人）の権限で開く別のスクリプト（別のプロパティ・別のユーザー）
   var pmock = root.makeGasMock({ user: PARTNER, sharedBooks: admin.state.books, sheetIds: sheetIds });
   pmock.state.props.PARTNER_EMAILS = PARTNER; pmock.state.props.PARTNER_SHEET_ID = PSHEET; pmock.state.props.OWNER_EMAIL = 'demo-owner@example.com';       // 完了写真の共有先として表示する管理者のアドレス（架空）
-  var S = load(CODE.admin, admin.env), PS = load(CODE.partner, pmock.env);
+  var S = load(CODE.admin + '\n;sendNow_ = function () { return new Date(Math.max(Date.now(), Date.UTC(2027, 0, 7, 3))); };', admin.env), PS = load(CODE.partner, pmock.env);
 
   var version = Number(ls.get(VKEY) || 0);
   function saveState() { var v = Number(ls.get(VKEY) || 0) + 1; if (ls.set(KEY, root.serializeGasState(admin.state))) { ls.set(VKEY, String(v)); version = v; } }

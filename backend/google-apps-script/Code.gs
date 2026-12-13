@@ -281,6 +281,7 @@ function nextId_(prefix, now) {
 
 function validateCase_(d) {
   var errors = [];
+  if (d['お客様の種別'] !== undefined && d['お客様の種別'] !== null && ['法人', '法人経由の個人物件', '個人'].indexOf(nfkc_(str_(d['お客様の種別'], 50)).trim()) < 0) errors.push('お客様の種別');       // 新しいフォームが送る欄：選択肢以外は受け付けない（欄が無い古いフォームは、そのまま受け付けて記録する）
   if (!str_(d.company).trim()) errors.push('company');
   if (!str_(d.name).trim()) errors.push('name');
   if (!str_(d.tel).trim() && !str_(d.email).trim()) errors.push('contact');
@@ -463,6 +464,7 @@ function handleCase_(d, now) {
     if (/^【テスト】/.test(str_(d.company, 200).trim())) memo.push('会社名が【テスト】だがトークン不一致のため通常の案件として処理');
   }
   if (candidate) memo.push('ref一致：要確認');
+  if (d['お客様の種別'] === undefined && !isTest) { try { console.warn('case without お客様の種別: ' + caseId); } catch (e5) { /* ログが使えない環境 */ } }
   if (indiv) memo.push('対象外（個人直接）：法人でない個人からの直接のご相談は、現在は受け付けていません。案件としては処理しません');
   var services = list_(d.services).join('、');
   var v = {
@@ -486,6 +488,7 @@ function handleCase_(d, now) {
   try {
     notify_((isTest ? '[TEST]' : '') + (indiv ? '[対象外・個人直接]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
   } catch (e4) { console.error(e4); appendCaseMemo_(caseId, '通知失敗'); }
+  if (indiv) return { ok: true, caseId: caseId, business_line: line, excluded: true, message: '法人・事業者様専用の窓口のため、個人の方からの直接のご相談はお受けしていません。管理会社・仲介会社など法人を通じてご相談ください。' };
   return { ok: true, caseId: caseId, business_line: line };      // business_line は列挙値（repair_desk／sale_support／unknown）だけで、個人情報ではない
 }
 
@@ -1554,6 +1557,8 @@ function createOutreachDraft_(companyId, o, now) {
   var found = findCompanyById_(cid);
   if (!found) return fail_('not_found', '法人が見つかりません');
   var c = found.row.o;
+  if (typeof partnerSideNameOfCompany_ === 'function' && partnerSideNameOfCompany_(c)) return fail_('partner_side', '施工パートナー候補（協力会社）と同じ会社です。顧客向けの下書きは作りません');
+  if (typeof sendPrereqProblem_ === 'function') { var preq = sendPrereqProblem_(now); if (preq) return fail_('prereq', preq); }       // すべての入口（サイドバー・管理画面・リード）の共通の出口で、送付の前提条件を確認する
   if (/^yes$/i.test(String(c['除外'] || '').trim())) return fail_('excluded', '除外の法人には作りません');
   if (truthy_(c['再連絡禁止'])) return fail_('do_not_contact', '再連絡禁止の法人には作りません');
   var isForm = /^(FORM|FORM_OK|フォーム)$/i.test(channel), isPhone = /^(PHONE|PHONE_OK|PHONE_FIRST|電話)$/i.test(channel);
@@ -2549,6 +2554,7 @@ function salesChanges_(oldO, newO) {
 }
 var LEAD_TEXT_PAIRS_ = { '営業文面': 'エンジン文面', '電話台本': 'エンジン電話台本' };
 function leadRowValid_(r) {
+  if (typeof isPartnerSideName_ === 'function' && r.org && isPartnerSideName_(r.org)) return false;       // 施工パートナー候補・協力事業者と同じ会社は、顧客向けのリードにしない
   return LEAD_PRIORITIES.indexOf(r.priority) >= 0 && LEAD_GATES.indexOf(r.gate_status) >= 0 && !!r.title && /^https?:\/\//.test(r.source_url || '');
 }
 
@@ -3555,6 +3561,7 @@ function sbPhone(id, result, memo, nextDate) {
     var f = findLead_(id);
     if (!f) return fail_('not_found', '候補が見つかりません');
     lead = f.row.o; leadId = String(lead.item_id);
+    if (typeof isPartnerSideName_ === 'function' && isPartnerSideName_(lead.org || lead.title)) return fail_('partner_side', '施工パートナー候補（協力会社）と同じ会社です。顧客向けの電話の記録は作りません');
     if (blockedCompanyOfLead_(lead)) return fail_('excluded', '除外・再連絡禁止の法人です。電話の記録は作りません（拒否・除外した会社に、新しい法人を作ることも、連絡することもしません）');
     var c = companyForLead_(lead);              // 同一判定は厳密（法人ID・法人番号・名前の完全一致）。複数に当たるときは人が選ぶ
     if (!c && leadCompanyAmbiguous_(lead)) return fail_('ambiguous', '「' + str_(lead.org, 60) + '」に当たる法人が複数あります（要確認）。人が法人を選ぶまで記録しません');
@@ -3567,6 +3574,8 @@ function sbPhone(id, result, memo, nextDate) {
   }
   var cf = findCompanyById_(cid);
   if (!cf) return fail_('not_found', '法人が見つかりません');
+  if (typeof partnerSideNameOfCompany_ === 'function' && partnerSideNameOfCompany_(cf.row.o)) return fail_('partner_side', '施工パートナー候補（協力会社）と同じ会社です。顧客向けの電話の記録は作りません');
+  if (result !== '営業お断り' && typeof sendPrereqProblem_ === 'function') { var preq = sendPrereqProblem_(now); if (preq) return fail_('prereq', preq); }       // 電話も営業連絡。前提条件が未完了の間は記録しない（ただし「営業お断り」は、連絡を止める記録なので、常に残せる）
   if (isBlockedCo_(cf.row.o) || blockedTwin_(cf.row.o)) return fail_('excluded', '除外・再連絡禁止の法人です。電話の記録は作りません（拒否・除外した会社に、新しい法人を作ることも、連絡することもしません）');
   if (truthy_(cf.row.o['電話不可'])) return fail_('phone_blocked', '返信で電話は不要との連絡がありました。電話の記録は作りません（メールは人の判断）');
   var nextBy = ext ? [ext.next, ext.days || 0] : { '担当者と話せた': ['資料送付の可否を確認して連絡する', 3], '不在・折返し': ['折り返しの電話をする', 1], '担当者不明': ['担当者を確認して再度電話する', 3], 'その他': ['', 0], '営業お断り': ['', 0] }[result];

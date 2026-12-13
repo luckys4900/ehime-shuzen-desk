@@ -707,7 +707,7 @@ SCREENS.setup = function () {
       else if (it.key === 'SEND_PREREQS') {
         box.appendChild(h('p', { class: 'muted', text: '1項目ずつ、確認した日付を入れて「確認した」を押します。1つでも未確認の間は、送信の記録・下書きの作成ができません（承認はできます）。' }));
         (d.sendPrereqs || []).forEach(function (p0) {
-          var dt = textInput('date', ''); dt.type = 'date'; dt.value = (p0.date || '').replace(/\//g, '-') || dayOffset(0); var line = h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: p0.label }), badge(p0.ok ? '確認済み（' + p0.date + '）' : (p0.note || '未確認'), p0.ok ? 'ok' : 'warn')), field('確認した日付', dt),
+          var dt = textInput('date', ''); dt.type = 'date'; dt.value = (p0.date || '').replace(/\//g, '-') || dayOffset(0); var line = h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: p0.label }), badge(p0.ok ? '確認済み（' + p0.date + '）' : (p0.note || '未確認'), p0.ok ? 'ok' : 'warn')), field(p0.key === 'startdate' ? '営業開始日（2027/01/06以降の日付。この日になるまで送れません）' : '確認した日付（今日以前）', dt),
             h('div', { class: 'row' }, h('button', { class: 'primary grow', text: '確認した', onclick: function () { act(call('adminSetSendPrereq', p0.key, true, sl(dt.value)), '記録しました', render); } }), p0.checked ? h('button', { class: 'grow', text: '未確認に戻す', onclick: function () { act(call('adminSetSendPrereq', p0.key, false, ''), '未確認に戻しました', render); } }) : null));
           box.appendChild(line);
         });

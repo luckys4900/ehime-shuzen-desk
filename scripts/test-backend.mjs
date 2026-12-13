@@ -572,6 +572,14 @@ t('Phase5 intake: the form field お客様の種別 decides 個人 / 法人 / �
   assert.deepEqual(r.map((x) => col(x, '営業段階')), ['失注', '案件相談', '案件相談']);
   assert.deepEqual(r.map((x) => col(x, '個人物件')), ['', 'はい', '']);
 });
+t('Phase5 intake m6/m8: the 対象外（個人直接） response tells the submitter plainly; an invalid お客様の種別 is rejected; a missing one stays accepted (logged)', () => {
+  const { post, rows, col } = fresh();
+  const r = post({ ...base, 'お客様の種別': '個人' }); assert.equal(r.ok, true); assert.equal(r.excluded, true); assert.match(r.message, /法人・事業者様専用の窓口のため、個人の方からの直接のご相談はお受けしていません。管理会社・仲介会社など法人を通じてご相談ください。/); assert.ok(!/ご連絡します/.test(r.message));
+  assert.equal(col(rows['案件'][0], '対象区分'), '対象外（個人直接）');
+  assert.equal(post({ ...base, 'お客様の種別': 'どれでもない' }).error, 'invalid'); assert.equal(post({ ...base, 'お客様の種別': '' }).error, 'invalid'); assert.equal(rows['案件'].length, 1);
+  const ok = post({ ...base, 'お客様の種別': '法人' }); assert.equal(ok.ok, true); assert.equal(ok.excluded, undefined); assert.equal(post({ ...base }).ok, true);                // 欄の無い古いフォームは、そのまま受け付ける
+  const c = post({ ...base, 'お客様の種別': '法人経由の個人物件' }); assert.equal(c.ok, true); assert.match(String(col(rows['案件'][rows['案件'].length - 1], '個人物件')), /^(true|TRUE|はい|YES)$/i);
+});
 t('M-03 a notification failure does not fail the submission: row and photos are kept, メモ gets 通知失敗', () => {
   const { post, rows, files, col, mails } = makeEnv({ mailFails: true });
   const r = post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });

@@ -149,7 +149,7 @@ function todayTasks_(ctx) {
     var c = r.o, v = companyView_(c, ctx, false);
     if (v.blocked || v.lost || /^yes$/i.test(String(c['除外'] || ''))) return;
     if (outreachStopReason_(c, ctx.acts, ctx.replies, ctx.cases, ctx.now)) return;                // 再連絡できない期間・返信あり・案件あり・段階が過ぎた会社は、今日の営業に出さない
-    var open = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch] && !(ch === 'phone' && truthy_(c['電話不可'])); });
+    var open = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !approveProblem_(v.id, ch, ctx.audits.latest[v.id] && ctx.audits.latest[v.id][ch], ctx.evals[v.id]) && !v.done[ch] && !(ch === 'phone' && truthy_(c['電話不可'])); });
     if (!open.length) return;
     v.channel = open.indexOf(v.channel) >= 0 ? v.channel : open[0]; v.openChannels = open;
     out.push(v);
@@ -298,8 +298,8 @@ function adminToday() {
   var tm = todayModel_(now), top = (tm.sections.filter(function (s) { return s.name === '今日営業するべき上位5件'; })[0] || { rows: [] }).rows;
   var leadsT = readTable_('リード候補'), leadById = {}, acts = cx.acts;
   if (leadsT) leadsT.rows.forEach(function (r) { leadById[String(r.o.item_id)] = r; });
-  var leads = top.filter(function (r) { return r.meta.kind === 'lead' && leadById[r.meta.id]; }).map(function (r) { return leadCard_(leadById[r.meta.id], now, acts); });
-  return plain_({ ok: true, tasks: tasks.map(function (v) { v.openChannels = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch]; }); return v; }), leads: leads, phoneChoices: PHONE_RESULT_CHOICES, limit: limitFromProp_('OUTREACH_DAILY_CAP', 5) });
+  var leads = top.filter(function (r) { return r.meta.kind === 'lead' && leadById[r.meta.id] && !isPartnerSideName_(String(leadById[r.meta.id].o.org || leadById[r.meta.id].o.title || '')); }).map(function (r) { return leadCard_(leadById[r.meta.id], now, acts); });
+  return plain_({ ok: true, tasks: tasks.map(function (v) { v.openChannels = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch] && !approveProblem_(v.id, ch, cx.audits.latest[v.id] && cx.audits.latest[v.id][ch], cx.evals[v.id]); }); return v; }).filter(function (v) { return v.openChannels.length > 0; }), leads: leads, phoneChoices: PHONE_RESULT_CHOICES, limit: limitFromProp_('OUTREACH_DAILY_CAP', 5) });
 }
 
 function termsCounts_(cx) {
@@ -314,7 +314,8 @@ function termsCounts_(cx) {
 function funnel_(cx) {
   var evs = cx.evals, ids = Object.keys(evs), gateOk = ids.filter(function (id) { return String(evs[id]['ゲート']) === 'PASS'; });
   var ranked = gateOk.map(function (id) { return { id: id, rank: String(evs[id]['優先順位'] || ''), total: Number(evs[id]['合計']) || 0 }; }).sort(function (a, b) { return rankKey_(a.rank) - rankKey_(b.rank) || b.total - a.total; });
-  var started = {}; cx.acts.forEach(function (r) { if (['下書き作成', '発信記録'].indexOf(String(r.o['結果'])) >= 0 && String(r.o['送信状態']) !== '取消') started[String(r.o['法人ID'])] = true; });
+  var prioIds = {}; ranked.slice(0, 20).forEach(function (x) { prioIds[x.id] = true; });
+  var started = {}; cx.acts.forEach(function (r) { var cid0 = String(r.o['法人ID']); if (prioIds[cid0] && String(r.o['送信状態']) !== '取消' && (['下書き作成', '発信記録'].indexOf(String(r.o['結果'])) >= 0 || String(r.o['手段']) === '電話')) started[cid0] = true; });       // 初期アプローチ：優先の会社のうち、下書き・フォーム送信・電話のどれかを記録したもの（分子は、分母の中の数）
   var msgTotal = 0, msgPass = 0, sendable = 0, au = cx.audits.latest, co = {};
   cx.companies.forEach(function (r) { co[String(r.o['法人ID'])] = r.o; });
   var did = function (cid, ch) { return cx.acts.some(function (r) { return String(r.o['法人ID']) === cid && String(r.o['送信状態']) !== '取消' && (ch === 'email' ? String(r.o['結果']) === '下書き作成' : ch === 'form' ? (String(r.o['手段']) === 'フォーム' && String(r.o['結果']) === '発信記録') : String(r.o['手段']) === '電話'); }); };
@@ -324,11 +325,12 @@ function funnel_(cx) {
       var a = au[cid][ch]; msgTotal++; if (String(a.o['状態']) === '合格') msgPass++;
       var c = co[cid]; if (!c || String(a.o['承認']) !== '承認済み' || did(cid, ch)) return;
       if (!(cid in stopOf)) stopOf[cid] = isBlockedCo_(c) || !!outreachStopReason_(c, cx.acts, cx.replies, cx.cases, cx.now);
-      if (!stopOf[cid] && !pre) sendable++;
+      var ready = ch === 'email' ? !!String(c['営業用メール'] || '').trim() && !!httpsUrl_(c['営業用メール取得元']) : ch === 'form' ? !!httpsUrl_(c['問い合わせフォームURL']) : !!phoneOf_(c['公開連絡先']) && !truthy_(c['電話不可']);       // 送れる準備（宛先・フォームURL・電話番号）ができているものだけ
+      if (!stopOf[cid] && !pre && ready && !approveProblem_(cid, ch, a, cx.evals[cid])) sendable++;
     });
   });
   var bulk = bulkCandidates_().items.length, approvedOpen = 0;
-  Object.keys(au).forEach(function (cid) { Object.keys(au[cid]).forEach(function (ch) { if (String(au[cid][ch].o['承認']) === '承認済み') approvedOpen++; }); });
+  Object.keys(au).forEach(function (cid) { Object.keys(au[cid]).forEach(function (ch) { if (String(au[cid][ch].o['承認']) === '承認済み' && String(au[cid][ch].o['状態']) === '合格') approvedOpen++; }); });
   return { companies: { evaluated: ids.length, gateOk: gateOk.length, priority: Math.min(20, gateOk.length), reserve: Math.max(0, Math.min(10, gateOk.length - 20)), started: Object.keys(started).length, terms: termsCounts_(cx) },
     messages: { total: msgTotal, passed: msgPass, bulk: bulk, approved: approvedOpen, sendable: sendable }, sendableReason: sendable === 0 ? (pre || (approvedOpen === 0 ? '承認済みの文面がまだありません（承認は、送信ではありません）' : '承認済みの文面は、すべて送付済みか、連絡できない会社のものです')) : '' };
 }

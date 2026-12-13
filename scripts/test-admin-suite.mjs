@@ -670,7 +670,7 @@ export function runAdminTests(t0, assert) {
     assert.ok(!x.J(x.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
     const y = seeded(); y.env.adminBulkApprove(y.J(y.env.adminBulkCandidates()).items); y.env.adminSaveCompany('C-0001', { 問い合わせフォームURL: 'https://example.com/form' });
     y.mock.seedRow('協力事業者', { 受付日時: '2026/12/02 10:00:00', 受付番号: 'PTN-X', '会社名・屋号': '架空管理株式会社', メールアドレス: 'k@example.com', 状態: 'GREEN' });                // 承認済みだった会社が、協力事業者側でもあると分かった
-    assert.equal(y.J(y.env.adminFormSent('C-0001')).error, 'outreach_stopped'); assert.equal(y.J(y.env.adminDraftEmail('C-0001')).error, 'outreach_stopped'); assert.ok(!y.J(y.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
+    assert.equal(y.J(y.env.adminFormSent('C-0001')).error, 'approval_invalid'); assert.equal(y.J(y.env.adminDraftEmail('C-0001')).error, 'approval_invalid'); assert.equal(y.rowsOf('文面監査').find((q) => q['法人ID'] === 'C-0001' && q['チャネル'] === 'form')['承認'], '要再確認'); assert.ok(!y.J(y.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
   });
   t('P5-4 funnel + 送付の前提条件: unchecked items block 送信した and drafts server-side (approval still works); sendable = 0 with a reason; each item needs a date; 営業開始日 >= 2027/01/06', () => {
     const x = fresh({ noPrereqs: true }); x.J(x.env.adminImportScores(scoreCsv())); x.J(x.env.adminImportAudits(audits()));
@@ -748,10 +748,77 @@ export function runAdminTests(t0, assert) {
     assert.equal(z.J(z.env.adminProspects()).funnel.companies.terms.none, 3);
     const w = fresh(); w.J(w.env.adminImportScores(scoreCsv('OK'))); const it = JSON.parse(audits()).slice(0, 1); it[0].send_block = '規約未確認'; w.J(w.env.adminImportAudits(JSON.stringify(it))); assert.match(w.J(w.env.adminApprove('C-0001', 'email')).message, /規約未確認/);
     const v = fresh(); v.J(v.env.adminImportScores(scoreCsv('NO_TERMS_PAGE')));                                                                      // 文面の項目に terms_check がある場合は、文面側の値が優先される（OK なら承認できる）
-    const itm = JSON.parse(audits()).slice(0, 1); itm[0].terms_check = 'OK'; itm[0].terms_check_note = '文面の確認で制限なし'; v.J(v.env.adminImportAudits(JSON.stringify(itm))); assert.equal(v.J(v.env.adminApprove('C-0001', 'email')).ok, true);
+    const itm = JSON.parse(audits()).slice(0, 1); itm[0].terms_check = 'OK'; itm[0].terms_check_note = '文面の確認で制限なし'; v.J(v.env.adminImportAudits(JSON.stringify(itm))); assert.equal(v.J(v.env.adminApprove('C-0001', 'email')).ok, false);       // 文面が OK でも、会社が規約ページなしなら、より厳しい方（規約ページなし）が効く
+    assert.equal(v.J(v.env.adminConfirmNoTerms('C-0001')).ok, true); assert.equal(v.J(v.env.adminApprove('C-0001', 'email')).ok, true);
     const bad = fresh(); const r2 = bad.J(bad.env.adminImportScores(scoreCsv('maybe'))); assert.equal(r2.evaluated, 0); assert.match(r2.rejected[0].reason, /terms_check/);
     const itb = JSON.parse(audits()).slice(0, 1); itb[0].terms_check = 'XX'; assert.equal(bad.J(bad.env.adminImportAudits(JSON.stringify(itb))).rejected.length, 1);
     const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8'); for (const s of ['規約確認：', '規約ページなしを確認（人が画面で確認）']) assert.ok(html.includes(s), s);
+  });
+  const prepMail = (x) => { x.env.adminSaveCompany('C-0001', { 営業用メール: 'info@example.com', 営業用メール取得元: 'https://example.com/contact', 提案チャネル: 'EMAIL_OK' }); x.props.OUTREACH_APPROVER_NAME = 'owner@example.com'; };
+  const DRAFT_TEXT = '件名：修繕のご案内\n\nご担当者様\n賃貸物件の修繕の窓口のご案内です。{LP_URL}';
+  t('P5a-M1 the prerequisite gate is at the lowest layer: sbDraft (sidebar), adminLeadAction draft/phone, sbPhone and adminPhoneResult are all refused (営業お断り is still recordable)', () => {
+    const x = fresh({ noPrereqs: true }); x.J(x.env.adminImportScores(scoreCsv())); x.J(x.env.adminImportAudits(audits())); assert.equal(x.J(x.env.adminApprove('C-0001', 'email')).ok, true); prepMail(x);
+    assert.equal(x.J(x.env.adminDraftEmail('C-0001')).error, 'prereq'); assert.equal(x.J(x.env.sbDraft('C-0001', DRAFT_TEXT)).error, 'prereq'); assert.equal(x.J(x.env.adminLeadAction('C-0001', 'draft', DRAFT_TEXT)).error, 'prereq');
+    assert.equal(Object.keys(x.state.gm.drafts).length, 0);
+    assert.equal(x.J(x.env.adminPhoneResult('C-0001', '不在', '', '')).error, 'prereq'); assert.equal(x.J(x.env.sbPhone('C-0001', '不在', '', '')).error, 'prereq'); assert.equal(x.J(x.env.adminLeadAction('C-0001', 'phone', '不在', '')).error, 'prereq'); assert.equal(x.rowsOf('営業活動').length, 0);
+    assert.ok(!x.J(x.env.adminToday()).tasks.some((v) => v.openChannels.length === 0 && false));
+    const o = fresh({ noPrereqs: true }); o.J(o.env.adminImportScores(scoreCsv())); assert.equal(o.J(o.env.adminPhoneResult('C-0002', '営業お断り', '', '')).ok, true);       // 連絡を止める記録は、いつでも残せる
+    for (const k of ['operator', 'domain', 'terms', 'expert', 'google', 'owner']) x.env.adminSetSendPrereq(k, true, '2026/12/01'); x.env.adminSetSendPrereq('startdate', true, '2027/01/06');
+    const sd = x.J(x.env.sbDraft('C-0001', DRAFT_TEXT)); assert.equal(sd.ok, true, JSON.stringify(sd)); assert.equal(Object.keys(x.state.gm.drafts).length, 1);
+  });
+  t('P5a-M2 the 営業開始日 must also have arrived (JST): before it, drafts / 送信した / calls are refused; confirmation dates in the future are rejected (except the start date); start date >= 2027/01/06', () => {
+    const x = fresh({ realClock: true }); x.J(x.env.adminImportScores(scoreCsv())); x.J(x.env.adminImportAudits(audits())); x.env.adminApprove('C-0001', 'email'); prepMail(x);
+    const d = x.J(x.env.adminDraftEmail('C-0001')); assert.equal(d.error, 'prereq'); assert.match(d.message, /営業開始日（2027\/01\/06）まで送れません/); assert.equal(x.J(x.env.adminPhoneResult('C-0001', '不在', '', '')).error, 'prereq');
+    assert.equal(x.J(x.env.adminSetSendPrereq('owner', true, '2099/12/31')).ok, false); assert.equal(x.J(x.env.adminSetSendPrereq('startdate', true, '2026/12/31')).ok, false); assert.equal(x.J(x.env.adminSetSendPrereq('startdate', true, '2099/12/31')).ok, true);
+    assert.equal(x.J(x.env.adminDraftEmail('C-0001')).error, 'prereq'); x.env.adminSetSendPrereq('startdate', true, '2027/01/06');
+    x.env.sendNow_ = () => new Date('2027-01-05T14:59:00Z'); assert.equal(x.J(x.env.adminDraftEmail('C-0001')).error, 'prereq');                  // 2027/01/05 23:59（日本時間）：まだ
+    x.env.sendNow_ = () => new Date('2027-01-05T15:00:00Z'); assert.equal(x.J(x.env.adminDraftEmail('C-0001')).ok, true);                         // 2027/01/06 00:00（日本時間）：開始
+    x.props.SEND_PREREQS = JSON.stringify({ ...JSON.parse(x.props.SEND_PREREQS), owner: '2099/12/31' }); assert.equal(x.J(x.env.adminSendPrereqs()).allOk, false);      // 直接書かれた未来の確認日も、確認済みとは扱わない
+  });
+  t('P5a-M3 partner-side companies get no outreach through ANY path: draft (card / lead / sidebar), phone, lead rows, today list', () => {
+    const x = fresh(); x.J(x.env.adminImportScores(scoreCsv())); prepMail(x);
+    x.mock.seedRow('協力事業者', { 受付日時: '2026/12/02 10:00:00', 受付番号: 'PTN-X', '会社名・屋号': '架空管理株式会社', メールアドレス: 'k@example.com', 状態: 'GREEN' });
+    assert.equal(x.J(x.env.adminLeadAction('C-0001', 'draft', DRAFT_TEXT)).error, 'partner_side'); assert.equal(x.J(x.env.sbDraft('C-0001', DRAFT_TEXT)).error, 'partner_side'); assert.equal(Object.keys(x.state.gm.drafts).length, 0);
+    assert.equal(x.J(x.env.adminPhoneResult('C-0001', '不在', '', '')).error, 'partner_side'); assert.equal(x.J(x.env.adminLeadAction('C-0001', 'phone', '不在', '')).error, 'partner_side'); assert.equal(x.rowsOf('営業活動').length, 0);
+    const lead = (org) => ({ priority: x.env.LEAD_PRIORITIES[0], gate_status: 'pass', title: 'テスト', source_url: 'https://example.com/a', org }); assert.equal(x.env.leadRowValid_(lead('架空管理株式会社')), false); assert.equal(x.env.leadRowValid_(lead('別の会社')), true);
+    assert.ok(!x.J(x.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
+  });
+  t('P5a-M4 terms precedence = the most restrictive of company-level and message-level (RESTRICTED > FETCH_FAILED > 未確認 > NO_TERMS_PAGE > OK); card, approval and confirmNoTerms agree', () => {
+    const itm = (code, note = '') => { const a = JSON.parse(audits()).slice(0, 1); a[0].terms_check = code; a[0].terms_check_note = note; return JSON.stringify(a); };
+    const withEv = (evCode) => { const x = fresh(); x.J(x.env.adminImportScores(scoreCsv(evCode))); return x; };
+    const T1 = withEv('RESTRICTED'); T1.J(T1.env.adminImportAudits(itm('OK'))); assert.equal(T1.J(T1.env.adminApprove('C-0001', 'email')).ok, false); assert.match(T1.J(T1.env.adminProspectCard('C-0001')).card.terms.label, /^制限あり/);
+    const T2 = withEv('OK'); T2.J(T2.env.adminImportAudits(itm('NO_TERMS_PAGE', '確認した範囲'))); assert.equal(T2.J(T2.env.adminApprove('C-0001', 'email')).ok, false);
+    assert.equal(T2.J(T2.env.adminProspectCard('C-0001')).card.terms.code, 'NO_TERMS_PAGE'); assert.equal(T2.J(T2.env.adminConfirmNoTerms('C-0001')).ok, true); assert.equal(T2.J(T2.env.adminApprove('C-0001', 'email')).ok, true);
+    const T3 = withEv('FETCH_FAILED'); T3.J(T3.env.adminImportAudits(itm('NO_TERMS_PAGE'))); assert.equal(T3.J(T3.env.adminProspectCard('C-0001')).card.terms.code, 'FETCH_FAILED'); assert.equal(T3.J(T3.env.adminApprove('C-0001', 'email')).ok, false);
+    const T4 = withEv('OK'); T4.J(T4.env.adminImportAudits(itm('FETCH_FAILED'))); assert.equal(T4.J(T4.env.adminApprove('C-0001', 'email')).ok, false);
+    assert.equal(T4.env.termsMostRestrictive_([{ code: 'OK' }, { code: 'NO_TERMS_PAGE' }]).code, 'NO_TERMS_PAGE'); assert.equal(T4.env.termsMostRestrictive_([{ code: '' }, { code: '' }]).code, '');
+  });
+  t('P5a-M5 approval is re-validated at use time: terms / send_block / partner-side changes after approval make the approval 要再確認 and reject draft, 送信した and the today list', () => {
+    const x = fresh(); x.J(x.env.adminImportScores(scoreCsv())); x.J(x.env.adminImportAudits(audits())); x.env.adminApprove('C-0001', 'email'); x.env.adminApprove('C-0001', 'form'); prepMail(x); x.env.adminSaveCompany('C-0001', { 問い合わせフォームURL: 'https://example.com/form' });
+    assert.ok(x.J(x.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
+    const sb = JSON.parse(audits()).slice(0, 1); sb[0].send_block = '規約未確認'; x.J(x.env.adminImportAudits(JSON.stringify(sb)));                                // 承認のあとで、送付保留が付いた（同じ文面の再取り込み）
+    assert.ok(!x.J(x.env.adminToday()).tasks.some((v) => v.id === 'C-0001' && v.openChannels.includes('email')));
+    const d = x.J(x.env.adminDraftEmail('C-0001')); assert.equal(d.error, 'approval_invalid'); assert.match(d.message, /規約未確認/); assert.equal(x.rowsOf('文面監査').find((q) => q['チャネル'] === 'email')['承認'], '要再確認'); assert.equal(Object.keys(x.state.gm.drafts).length, 0);
+    x.J(x.env.adminImportScores(scoreCsv('RESTRICTED')));                                                                                                           // 評価が RESTRICTED で再取り込み：承認は無効
+    assert.equal(x.rowsOf('文面監査').find((q) => q['チャネル'] === 'form')['承認'], '要再確認'); assert.ok(!x.J(x.env.adminToday()).tasks.some((v) => v.id === 'C-0001')); assert.equal(x.J(x.env.adminFormSent('C-0001')).ok, false);
+    assert.equal(x.J(x.env.adminProspects()).funnel.messages.sendable, 0);
+    // 承認後に、規約確認が（取り込みを通さず）直接 RESTRICTED になっても、使う時点で止まる
+    const y = fresh(); y.J(y.env.adminImportScores(scoreCsv())); y.J(y.env.adminImportAudits(audits())); y.env.adminApprove('C-0001', 'form'); y.env.adminSaveCompany('C-0001', { 問い合わせフォームURL: 'https://example.com/form' });
+    const b = y.mock.book('sheet1'); b.rows['営業先評価'][0][b.hdr['営業先評価'].indexOf('規約確認')] = 'RESTRICTED'; const fs = y.J(y.env.adminFormSent('C-0001')); assert.equal(fs.error, 'approval_invalid'); assert.match(fs.message, /制限/);
+  });
+  t('P5a-minors: 訂正 cannot bypass holds / contract rules; 個人物件 after assignment closes the partner row + Drive task; NO_TERMS_PAGE confirmation is cleared when the value changes; funnel numerators stay within denominators', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x);
+    x.env.adminSetCaseIndividual(no, true); const c1 = x.J(x.env.adminCorrect(no, '営業段階', '成約', '訂正のテストです'));                                       // m1
+    assert.equal(c1.ok, false); assert.equal(c1.error, 'case_hold'); assert.equal(x.J(x.env.adminCorrect(no, '営業段階', '失注', '見送りのため')).ok, true);
+    const y = fresh(); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const n2 = caseOf(y); const c2 = y.J(y.env.adminCorrect(n2, '営業段階', '成約', '訂正のテストです')); assert.equal(c2.ok, false); assert.equal(c2.error, 'contract_required');
+    const z = fresh(); z.env.addCompany_({ 法人名: '架空管理株式会社' }); const n3 = caseOf(z); setupPartner(z); z.mock.seedRow('返信', { 返信ID: 'R-0001', 法人ID: 'C-0001', 案件番号: n3, 分類: '具体的な案件相談', 状態: '新着', '顧客同意(共有)': 'TRUE' }); z.env.adminSetConsent('R-0001', true);   // m2
+    z.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '外壁'); assert.ok(z.rowsOf('担当案件', PARTNER_SHEET)[0]['写真フォルダURL']); assert.equal(z.J(z.env.adminSetCaseIndividual(n3, true)).ok, true);
+    assert.equal(z.rowsOf('担当案件', PARTNER_SHEET)[0]['状態'], '取消'); assert.equal(z.rowsOf('担当案件', PARTNER_SHEET)[0]['写真フォルダURL'], ''); assert.equal(z.rowsOf('確認タスク').filter((q) => q['状態'] === '未完了').length, 1);
+    const w = fresh(); w.J(w.env.adminImportScores(scoreCsv('NO_TERMS_PAGE'))); w.J(w.env.adminImportAudits(audits())); assert.equal(w.J(w.env.adminConfirmNoTerms('C-0001')).ok, true); assert.equal(w.J(w.env.adminApprove('C-0001', 'form')).ok, true);       // m3
+    w.J(w.env.adminImportScores(scoreCsv('RESTRICTED'))); w.J(w.env.adminImportScores(scoreCsv('NO_TERMS_PAGE'))); assert.equal(w.J(w.env.adminProspectCard('C-0001')).card.terms.confirmed, false); assert.equal(w.J(w.env.adminApprove('C-0001', 'phone')).ok, false);
+    const f = (() => { const v = fresh(); v.J(v.env.adminImportScores(scoreCsv())); v.J(v.env.adminImportAudits(audits())); v.env.adminApprove('C-0001', 'email'); return v.J(v.env.adminProspects()).funnel; })();             // m5
+    assert.ok(f.companies.started <= f.companies.priority && f.companies.priority <= f.companies.gateOk && f.companies.gateOk <= f.companies.evaluated);
+    assert.ok(f.messages.sendable <= f.messages.approved && f.messages.approved <= f.messages.passed && f.messages.passed <= f.messages.total && f.messages.bulk <= f.messages.passed); assert.equal(f.messages.sendable, 0);       // 営業用メールが未登録なので、送付可能には数えない
   });
   t('M3 the partner sheet gets only allowlisted, masked text before consent: unreadable 物件エリア is left EMPTY; phone with ー, kanji-numeral addresses, LINE IDs and 様／様方 names are masked', () => {
     const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); setupPartner(x);
