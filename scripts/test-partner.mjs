@@ -6,9 +6,9 @@ import assert from 'node:assert/strict';
 const SRC = readFileSync(new URL('../backend/partner-app/PartnerApp.gs', import.meta.url), 'utf8');
 const HTML = readFileSync(new URL('../backend/partner-app/partner.html', import.meta.url), 'utf8');
 
-function makeEnv({ email = 'a@example.com', emails = 'a@example.com, b@example.com' } = {}) {
+function makeEnv({ email = 'a@example.com', emails = 'a@example.com, b@example.com', sheetId = 'psheet' } = {}) {
   const st = { email, writes: [], sheets: {}, formulas: 0 };
-  const props = { PARTNER_EMAILS: emails, PARTNER_SHEET_ID: 'psheet' };
+  const props = { PARTNER_EMAILS: emails }; if (sheetId) props.PARTNER_SHEET_ID = sheetId;
   const mk = () => ({ rows: [] });
   const book = { names: {} };
   const sheet = (n) => st.sheets[n];
@@ -27,18 +27,18 @@ function makeEnv({ email = 'a@example.com', emails = 'a@example.com, b@example.c
         return f.replace('yyyy', j.getUTCFullYear()).replace('MM', p(j.getUTCMonth() + 1)).replace('dd', p(j.getUTCDate())).replace('HH', p(j.getUTCHours())).replace('mm', p(j.getUTCMinutes())).replace('ss', p(j.getUTCSeconds()));
       },
     },
-    SpreadsheetApp: { openById: (id) => { assert.equal(id, 'psheet'); return { getSheetByName: (n) => (st.sheets[n] ? mkSheet(n) : null), insertSheet: (n) => { st.sheets[n] = mk(); return mkSheet(n); } }; } },
+    SpreadsheetApp: { getActiveSpreadsheet: () => { throw new Error('standalone project: getActiveSpreadsheet must not be used'); }, openById: (id) => { assert.equal(id, 'psheet'); return { getSheetByName: (n) => (st.sheets[n] ? mkSheet(n) : null), insertSheet: (n) => { st.sheets[n] = mk(); return mkSheet(n); } }; } },
     HtmlService: { createHtmlOutput: (h) => ({ html: h, setTitle() { return this; } }), createHtmlOutputFromFile: (f) => ({ file: f, setTitle() { return this; }, addMetaTag() { return this; } }) },
     console,
   };
   vm.createContext(env);
   vm.runInContext(SRC, env);
   env.now_ = () => new Date('2026-12-13T03:00:00Z'); // 2026-12-13 12:00 JST
-  st.sheets['担当案件'] = { rows: [env.CASE_HEADERS.slice()] };
+  st.sheets['担当案件'] = { rows: [env.CASE_HEADERS.concat(['顧客同意(共有)'])] };   // 管理側が足す同意の印の列
   st.sheets['回答'] = { rows: [env.ANSWER_HEADERS.slice()] };
   const addCase = (no, mail, extra = {}) => {
     const o = { 案件番号: no, 割当日: '2026-12-10', 工事種別: '外壁補修', 物件エリア: '松山市三番町', 建物種別: '戸建て', 修繕内容: '外壁のひび割れ', 顧客の希望: 'できるだけ早く', 希望時期: '年内', 写真フォルダURL: '', 現地調査の要否: '要', 管理者メモ: '', 回答期限: '2026-12-20', 状態: '回答待ち', 担当者メール: mail, ...extra };
-    st.sheets['担当案件'].rows.push(env.CASE_HEADERS.map((h) => o[h] ?? ''));
+    st.sheets['担当案件'].rows.push(st.sheets['担当案件'].rows[0].map((h) => o[h] ?? ''));
   };
   addCase('MAT-001', 'a@example.com');
   addCase('MAT-002', 'b@example.com');
@@ -58,7 +58,7 @@ const t = (name, fn) => { const r = fn(); if (r && typeof r.then === 'function')
 const exported = [...SRC.matchAll(/^function (\w+)\(/gm)].map((m) => m[1]).filter((n) => !n.endsWith('_'));
 
 t('exported functions are the expected set', () => {
-  assert.deepEqual(exported.sort(), ['answerFeasibility', 'doGet', 'getMyCase', 'installPartnerSheets', 'listMyCases', 'markComplete', 'sendReport', 'setSchedule', 'setSiteVisitDate', 'submitQuote', 'updateProgress'].sort());
+  assert.deepEqual(exported.sort(), ['answerFeasibility', 'doGet', 'getMyCase', 'listMyCases', 'markComplete', 'sendReport', 'setSchedule', 'setSiteVisitDate', 'submitQuote', 'updateProgress'].sort());
 });
 t('every exported function calls requirePartner_ first (source scan)', () => {
   for (const n of exported) {
@@ -72,7 +72,7 @@ t('unlisted, empty and unknown emails are denied everywhere', () => {
     const { env, st } = makeEnv({ email, emails });
     st.email = email;
     const calls = [() => env.listMyCases(), () => env.getMyCase('MAT-001'), () => env.answerFeasibility('MAT-001', '対応可', ''), () => env.setSiteVisitDate('MAT-001', '2027-01-05'),
-      () => env.submitQuote('MAT-001', 1000), () => env.setSchedule('MAT-001', '2027-01-05', ''), () => env.updateProgress('MAT-001', '着工'), () => env.markComplete('MAT-001', '', 'x'), () => env.sendReport('MAT-001', 'x'), () => env.installPartnerSheets()];
+      () => env.submitQuote('MAT-001', 1000), () => env.setSchedule('MAT-001', '2027-01-05', ''), () => env.updateProgress('MAT-001', '着工'), () => env.markComplete('MAT-001', '', 'x'), () => env.sendReport('MAT-001', 'x')];
     for (const c of calls) denied(run(c));
     assert.equal(st.writes.length, 0);
   }
@@ -233,8 +233,48 @@ t('no customer contact fields in the schema, outputs or the page', () => {
 });
 t('photo folder from admin is shown only when it is a Drive URL', () => {
   const { env, addCase } = makeEnv();
-  addCase('MAT-021', 'a@example.com', { 写真フォルダURL: 'https://drive.google.com/drive/folders/okok' });
+  addCase('MAT-021', 'a@example.com', { 写真フォルダURL: 'https://drive.google.com/drive/folders/okok', '顧客同意(共有)': '同意済み' });
   assert.equal(env.getMyCase('MAT-021').photoFolderUrl, 'https://drive.google.com/drive/folders/okok');
+});
+t('M4: photo link hidden when closed, when consent mark is missing/blank, or the column is absent', () => {
+  const U = 'https://drive.google.com/drive/folders/okok';
+  const { env, st, addCase } = makeEnv();
+  addCase('P-1', 'a@example.com', { 写真フォルダURL: U, '顧客同意(共有)': '同意済み' });
+  addCase('P-2', 'a@example.com', { 写真フォルダURL: U, '顧客同意(共有)': '' });
+  addCase('P-3', 'a@example.com', { 写真フォルダURL: U });                                      // 印の列が無い行（空）
+  addCase('P-4', 'a@example.com', { 写真フォルダURL: U, '顧客同意(共有)': '同意済み', 状態: '取消' });
+  addCase('P-5', 'a@example.com', { 写真フォルダURL: U, '顧客同意(共有)': '○', 状態: ' 完 了 ' });
+  addCase('P-6', 'a@example.com', { 写真フォルダURL: U, '顧客同意(共有)': '取消' });
+  addCase('P-7', 'a@example.com', { 写真フォルダURL: U, '顧客同意(共有)': '○', 状態: '失注' });
+  assert.equal(env.getMyCase('P-1').photoFolderUrl, U);
+  for (const n of ['P-2', 'P-3', 'P-4', 'P-5', 'P-6', 'P-7']) assert.equal(env.getMyCase(n).photoFolderUrl, '', n);
+  assert.ok(!JSON.stringify(env.listMyCases()).includes('okok'), 'list never carries the photo link');
+  // 印の列そのものが無いシートでも出さない
+  const sh = st.sheets['担当案件'].rows, ci = sh[0].indexOf('顧客同意(共有)');
+  sh.forEach((r) => r.splice(ci, 1));
+  assert.equal(env.getMyCase('P-1').photoFolderUrl, '');
+});
+t('M4: removed from the case (担当者メール changed) -> no access to the link at all', () => {
+  const { env, addCase } = makeEnv();
+  addCase('P-8', 'b@example.com', { 写真フォルダURL: 'https://drive.google.com/drive/folders/okok', '顧客同意(共有)': '同意済み' });
+  assert.match(run(() => env.getMyCase('P-8')).err, /担当ではありません/);
+  addCase('P-9', '', { 写真フォルダURL: 'https://drive.google.com/drive/folders/okok', '顧客同意(共有)': '同意済み' });
+  assert.match(run(() => env.getMyCase('P-9')).err, /担当ではありません/);
+});
+t('M4: a closed case returns no link even right after a write', () => {
+  const { env, st, addCase } = makeEnv();
+  addCase('P-10', 'a@example.com', { 写真フォルダURL: 'https://drive.google.com/drive/folders/okok', '顧客同意(共有)': '同意済み' });
+  assert.equal(env.getMyCase('P-10').photoFolderUrl, 'https://drive.google.com/drive/folders/okok');
+  const rows = st.sheets['担当案件'].rows, i = env.CASE_HEADERS.indexOf('状態'), r = rows.find((x) => x[0] === 'P-10');
+  r[i] = '終了';
+  assert.equal(env.getMyCase('P-10').photoFolderUrl, '');
+  assert.match(run(() => env.answerFeasibility('P-10', '対応可', '')).err, /終了/);
+});
+t('M6: standalone project - needs PARTNER_SHEET_ID, never getActiveSpreadsheet, no installer/onOpen', () => {
+  assert.ok(!/getActiveSpreadsheet|getActive\(|SpreadsheetApp\.getUi|function onOpen|installPartnerSheets/.test(SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')));
+  const { env } = makeEnv({ sheetId: '' });
+  assert.match(run(() => env.listMyCases()).err, /設定されていません/);
+  assert.equal(run(() => makeEnv().env.listMyCases()).v.cases.length > 0, true);
 });
 t('missing sheet or column gives a clear error, not partial data', () => {
   const { env, st } = makeEnv();
@@ -243,13 +283,6 @@ t('missing sheet or column gives a clear error, not partial data', () => {
   st.sheets['担当案件'].rows[0] = env.CASE_HEADERS.slice();
   delete st.sheets['回答'];
   assert.match(run(() => env.getMyCase('MAT-001')).err, /回答/);
-});
-t('installPartnerSheets creates both sheets with headers only', () => {
-  const { env, st } = makeEnv();
-  st.sheets = {};
-  assert.equal(env.installPartnerSheets().ok, true);
-  assert.deepEqual(Array.from(st.sheets['担当案件'].rows[0]), Array.from(env.CASE_HEADERS));
-  assert.equal(st.sheets['回答'].rows.length, 1);
 });
 t('partner.html: window.API adapter, no innerHTML, no admin or contact fields', () => {
   assert.match(HTML, /window\.API\s*=\s*window\.API\s*\|\|/);
@@ -456,6 +489,58 @@ t('4. partner.html: network failure shows an error (not success), keeps input, r
   assert.equal(sent[1].args.at(-1), sent[0].args.at(-1), 'retry reuses the requestId');
   assert.equal(sent[0].args.at(-2), 'v1');
   assert.deepEqual(Array.from(sent[0].args.slice(0, 3)), ['MAT-001', '条件付き', '来週なら可能です']);
+});
+
+t('M5: completion form guides sharing with the owner only, warns against 「リンクを知っている全員」, has numbered steps', async () => {
+  for (const [shareWith, expectText] of [['owner@example.com', 'owner@example.com'], ['', '管理者のGoogleアカウント']]) {
+    const pg = loadPage();
+    const cv = { caseNo: 'MAT-001', status: '施工中', nextAction: 'x', actions: ['complete'], closed: false, history: [], version: 'v1', area: '松山市', workType: '外壁', deadline: '', overdue: false, shareWith };
+    pg.win.API.call = (name) => Promise.resolve(name === 'listMyCases' ? { today: '2026-12-13', cases: [{ ...cv, needsAnswer: false }] } : cv);
+    pg.run(); await flush();
+    const main = pg.byId.main;
+    findAll(main, (n) => /card/.test(n.className))[0].click(); await flush();
+    findAll(main, (n) => n.tagName === 'button' && n.textContent === '完了を報告')[0].click(); await flush();
+    assert.equal(findAll(main, (n) => n.tagName === 'li').length, 3, 'three numbered steps');
+    assert.ok(findAll(main, (n) => n.tagName === 'ol').length === 1);
+    assert.ok(main.textContent.includes(expectText), expectText);
+    const warn = findAll(main, (n) => /warnbox/.test(n.className))[0];
+    assert.ok(warn && /「リンクを知っている全員」にはしないでください/.test(warn.textContent));
+    assert.ok(!/リンクを知っている全員.*(選|設定します|にして)/.test(findAll(main, (n) => n.tagName === 'li').map((n) => n.textContent).join('')));
+  }
+});
+t('M5: server returns shareWith only from OWNER_EMAIL (valid address), else empty', () => {
+  const { env, st } = makeEnv();
+  assert.equal(env.getMyCase('MAT-001').shareWith, '');
+  const mk = (v) => { const m = makeEnv(); m.env.PropertiesService.getScriptProperties = () => ({ getProperty: (k) => ({ PARTNER_EMAILS: 'a@example.com', PARTNER_SHEET_ID: 'psheet', OWNER_EMAIL: v })[k] ?? null }); return m.env.getMyCase('MAT-001').shareWith; };
+  assert.equal(mk('owner@example.com'), 'owner@example.com');
+  assert.equal(mk('not an address <script>'), '');
+});
+t('minor: validation errors show next to the field with no retry button; network errors keep 再送信する', async () => {
+  const pg = loadPage();
+  const cv = { caseNo: 'MAT-001', status: '見積待ち', nextAction: 'x', actions: ['quote'], closed: false, history: [], version: 'v1', area: '松山市', workType: '外壁', deadline: '', overdue: false };
+  let mode = 'validation', sent = 0;
+  pg.win.API.call = (name) => {
+    if (name === 'listMyCases') return Promise.resolve({ today: '2026-12-13', cases: [{ ...cv, needsAnswer: false }] });
+    if (name === 'getMyCase') return Promise.resolve(cv);
+    sent++;
+    return Promise.reject(new Error(mode === 'validation' ? 'Error: 見積金額は、円の整数（例 480000）で入力してください。' : 'Failed to fetch'));
+  };
+  pg.run(); await flush();
+  const main = pg.byId.main;
+  findAll(main, (n) => /card/.test(n.className))[0].click(); await flush();
+  findAll(main, (n) => n.tagName === 'button' && n.textContent === '見積金額を入力')[0].click(); await flush();
+  findAll(main, (n) => n.tagName === 'input')[0].value = 'abc';
+  const btn = () => findAll(main, (n) => n.tagName === 'button' && /^(見積を送る|再送信する)$/.test(n.textContent))[0];
+  btn().click(); await flush();
+  assert.equal(sent, 1);
+  assert.equal(btn().textContent, '見積を送る', 'no retry label for validation errors');
+  assert.ok(!/送れていません|再送信/.test(main.textContent) && !/送れていません/.test(pg.byId.toast.textContent));
+  const fe = findAll(main, (n) => /\bfe\b/.test(n.className) && n.style.display === 'block')[0];
+  assert.ok(fe && /見積金額は、円の整数/.test(fe.textContent), 'message sits in the field');
+  mode = 'network';
+  btn().click(); await flush();
+  assert.equal(btn().textContent, '再送信する');
+  assert.match(main.textContent, /送れていません/);
 });
 
 (async () => {

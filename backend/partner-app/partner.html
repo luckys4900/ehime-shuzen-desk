@@ -35,6 +35,9 @@ dl{margin:0}dt{font-weight:700;font-size:14px;color:var(--sub);margin-top:10px}d
 #toast.err{background:var(--warn);color:#fff}
 .hint{font-size:14px;color:var(--sub);margin:4px 0}
 a{color:var(--main)}
+.warnbox{border:2px solid var(--warn);border-radius:8px;padding:10px 12px;margin:8px 0;font-size:15px}
+.fe{color:var(--warn);font-size:14px;margin:4px 0}
+ol.steps{padding-left:22px;margin:6px 0}
 </style>
 </head>
 <body>
@@ -125,9 +128,12 @@ window.API = window.API || {
   var seq = 0;
   function newRid() { seq++; return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + seq; }
   var TIMEOUT_MS = 30000;
+  function netErr(m) { var e = new Error(m); e.network = true; return e; }
+  // 入力のまちがい（サーバーの検証メッセージ。日本語）か、通信の失敗かを分ける。通信の失敗は従来どおり「再送信する」
+  function isValidation(e) { return !(e && e.network) && /[\u3040-\u30ff\u4e00-\u9fff]/.test(msg(e)) && !/タイムアウト|通信|サーバーから/.test(msg(e)); }
   function withTimeout(p) {
     return new Promise(function (resolve, reject) {
-      var done = false, h = setTimeout(function () { if (!done) { done = true; reject(new Error('通信がタイムアウトしました。')); } }, TIMEOUT_MS);
+      var done = false, h = setTimeout(function () { if (!done) { done = true; reject(netErr('通信がタイムアウトしました。')); } }, TIMEOUT_MS);
       p.then(function (r) { if (!done) { done = true; clearTimeout(h); resolve(r); } }, function (e) { if (!done) { done = true; clearTimeout(h); reject(e); } });
     });
   }
@@ -138,6 +144,13 @@ window.API = window.API || {
     errBox.style.display = 'none';
     fields.forEach(function (f) { box.appendChild(f); });
     box.appendChild(errBox);
+    // 入力のまちがい：該当する入力欄のすぐ下に直し方を出す。再送信ボタンにはしない（直してから、もう一度送る）
+    function showFieldErr(text) {
+      fields.forEach(function (f) { if (f.fe) f.fe.style.display = 'none'; });
+      var target = fields.filter(function (f) { return f.keys && f.keys.test(text); })[0];
+      if (target) { target.fe.textContent = text + ' 直してから、もう一度「' + submitText + '」を押してください。'; target.fe.style.display = 'block'; }
+      else { errBox.textContent = text + ' 直してから、もう一度「' + submitText + '」を押してください。'; errBox.style.display = 'block'; }
+    }
     function showErr(text, stale) {
       errBox.textContent = text; errBox.style.display = 'block';
       if (stale && !errBox.reloadBtn) {
@@ -151,16 +164,17 @@ window.API = window.API || {
       var snap = JSON.stringify(req);
       if (lastSnap !== null && snap !== lastSnap) rid = newRid();   // 入力が変わったら別の送信
       lastSnap = snap;
-      busy = true; btn.disabled = true; errBox.style.display = 'none';
+      busy = true; btn.disabled = true; errBox.style.display = 'none'; fields.forEach(function (f) { if (f.fe) f.fe.style.display = 'none'; });
       var args = req.args.slice();
       if (req.versioned) args.push(c.version || '');
       args.push(rid);
       withTimeout(call(req.name, args)).then(function (r) {
-        if (!r || !r.caseNo) throw new Error('サーバーから正しい返事がありませんでした。');
+        if (!r || !r.caseNo) throw netErr('サーバーから正しい返事がありませんでした。');
         busy = false; toast('送りました。'); renderCase(r);
       }).catch(function (e) {
         busy = false; btn.disabled = false;
         var m = msg(e), stale = /他の更新があります/.test(m);
+        if (!stale && isValidation(e)) { btn.textContent = submitText; showFieldErr(m); toast('入力を確認してください。', true); return; }
         btn.textContent = stale ? submitText : '再送信する';
         if (stale) { rid = newRid(); lastSnap = null; }
         showErr(stale ? m : '送れていません（' + m + '）。入力はそのまま残っています。もう一度「再送信する」を押してください。', stale);
@@ -170,7 +184,11 @@ window.API = window.API || {
     box.appendChild(btn);
     view(title, box, function () { renderCase(c); });
   }
-  function field(label, node, hint) { return el('div', {}, [el('label', { text: label }), node, hint ? el('div', { class: 'hint', text: hint }) : null]); }
+  function field(label, node, hint, keys) {
+    var fe = el('div', { class: 'fe', role: 'alert' }); fe.style.display = 'none';
+    var w = el('div', {}, [el('label', { text: label }), node, hint ? el('div', { class: 'hint', text: hint }) : null, fe]);
+    w.fe = fe; w.keys = keys || null; return w;
+  }
   function choices(options, onPick) {
     var wrap = el('div'), val = '';
     options.forEach(function (o) { var b = el('button', { class: 'btn', type: 'button', text: o, on: { click: function () { val = o; Array.prototype.forEach.call(wrap.children, function (x) { x.classList.toggle('sel', x === b); }); onPick(o); } } }); wrap.appendChild(b); });
@@ -178,28 +196,42 @@ window.API = window.API || {
     return wrap;
   }
 
+  // 完了写真の共有の案内：共有する相手は管理者のアカウントだけ。「リンクを知っている全員」は使わない
+  function shareGuide(c) {
+    var who = c.shareWith || '管理者のGoogleアカウント';
+    var box = el('div', { class: 'card', id: 'shareGuide' });
+    box.appendChild(el('div', { class: 'no', text: '写真の共有のしかた' }));
+    box.appendChild(el('ol', { class: 'steps' }, [
+      el('li', { text: 'Googleドライブで、写真を入れたフォルダを長押し（パソコンは右クリック）して「共有」を選びます。' }),
+      el('li', { text: '共有する相手に「' + who + '」だけを入れて、「閲覧者」にして送ります。' }),
+      el('li', { text: '「リンクをコピー」を押して、下の欄に貼ります。' })
+    ]));
+    box.appendChild(el('div', { class: 'warnbox', role: 'note', text: '注意：「リンクを知っている全員」にはしないでください。お客様のお宅の写真が、だれでも見られる状態になります。' }));
+    return box;
+  }
+
   function showForm(kind, c) {
     var no = c.caseNo, memo = el('textarea', { maxlength: 200 });
     if (kind === 'answer') {
       var ch = choices(['対応できます', '条件があれば対応できます', '対応できません'], function () {});
       var map = { '対応できます': '対応可', '条件があれば対応できます': '条件付き', '対応できません': '対応不可' };
-      form(c, '対応できますか', [ch, field('理由（「対応できます」以外は必ず）', memo, '例：来週なら可能です／職人の手が空いていません')], '回答する',
+      form(c, '対応できますか', [ch, field('理由（「対応できます」以外は必ず）', memo, '例：来週なら可能です／職人の手が空いていません', /理由|回答|選んで/)], '回答する',
         function () { return { name: 'answerFeasibility', versioned: true, args: [no, map[ch.get()] || '', memo.value] }; });
     } else if (kind === 'visit') {
       var d = el('input', { type: 'date', min: state.today });
-      form(c, '現地確認の日', [field('現地を見に行く日', d), field('一言（時間帯など）', memo)], '登録する', function () { return { name: 'setSiteVisitDate', versioned: true, args: [no, d.value, memo.value] }; });
+      form(c, '現地確認の日', [field('現地を見に行く日', d, '', /日付|現地確認日|日/), field('一言（時間帯など）', memo)], '登録する', function () { return { name: 'setSiteVisitDate', versioned: true, args: [no, d.value, memo.value] }; });
     } else if (kind === 'quote') {
       var a = el('input', { type: 'text', inputmode: 'numeric', placeholder: '例 480000' });
-      form(c, '見積金額', [field('金額（税抜・円）', a, '数字だけで入力してください。'), field('条件など（任意）', memo)], '見積を送る', function () { return { name: 'submitQuote', versioned: true, args: [no, a.value, memo.value] }; });
+      form(c, '見積金額', [field('金額（税抜・円）', a, '数字だけで入力してください。', /金額/), field('条件など（任意）', memo)], '見積を送る', function () { return { name: 'submitQuote', versioned: true, args: [no, a.value, memo.value] }; });
     } else if (kind === 'schedule') {
       var s = el('input', { type: 'date', min: state.today }), e = el('input', { type: 'date', min: state.today });
-      form(c, '施工の日程', [field('工事を始める日', s), field('終わる予定の日', e), field('変更の理由など（任意）', memo)], '登録する', function () { return { name: 'setSchedule', versioned: true, args: [no, s.value, e.value, memo.value] }; });
+      form(c, '施工の日程', [field('工事を始める日', s, '', /開始日|日付/), field('終わる予定の日', e, '', /終了予定日/), field('変更の理由など（任意）', memo)], '登録する', function () { return { name: 'setSchedule', versioned: true, args: [no, s.value, e.value, memo.value] }; });
     } else if (kind === 'progress') {
       var pc = choices(['発注済', '着工', '工事中', '完了確認待ち'], function () {});
       form(c, '進み具合', [pc, field('一言メモ（任意）', memo)], '更新する', function () { return { name: 'updateProgress', versioned: true, args: [no, pc.get(), memo.value] }; });
     } else if (kind === 'complete') {
       var u = el('input', { type: 'url', placeholder: 'https://drive.google.com/…' });
-      form(c, '完了の報告', [field('完了写真のリンク（Googleドライブ）', u, 'ドライブでフォルダを共有設定にして、リンクをコピーして貼ってください。'), field('メモ（任意）', memo)], '完了を報告する', function () { return { name: 'markComplete', versioned: true, args: [no, u.value, memo.value] }; });
+      form(c, '完了の報告', [shareGuide(c), field('完了写真のリンク（Googleドライブ）', u, '下の手順で共有してから、リンクを貼ってください。', /写真|リンク|ドライブ/), field('メモ（任意）', memo)], '完了を報告する', function () { return { name: 'markComplete', versioned: true, args: [no, u.value, memo.value] }; });
     } else {
       var k = el('select', {}, ['その他', '問題発生', '追加工事の相談', '質問'].map(function (o) { return el('option', { value: o, text: o }); }));
       var t = el('textarea', { maxlength: 1000 });

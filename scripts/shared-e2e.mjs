@@ -277,10 +277,14 @@ await step('8-1', '管理者(PC)', '別ブラウザで「パートナーの回�
   await page.admin.getByRole('button', { name: /パートナーの回答を取り込む/ }).click();
   const t = await toastText(page.admin); assert.match(t, /2件を取り込みました/);
   const m = masterRow(caseNo);
-  assert.equal(Number(m['見積金額']), 480000); assert.equal(m['営業段階'], '見積提出'); assert.ok(String(m['現調日確定（site_visit_scheduled_at）']).includes(jst(3).replace(/-/g, '/')) || String(m['現調日確定（site_visit_scheduled_at）']).length > 3);
+  assert.equal(m['見積金額'], ''); assert.equal(m['営業段階'], '現地調査');      // パートナーの金額は台帳の見積を直接変えない（提示額として記録するだけ）
+  assert.ok(String(m['現調日確定（site_visit_scheduled_at）']).includes(jst(3).replace(/-/g, '/')) || String(m['現調日確定（site_visit_scheduled_at）']).length > 3);
   await page.admin.reload(); await settle(page.admin);
-  const u = await bodyText(page.admin); assert.match(u, new RegExp('現調日：' + jst(3).replace(/-/g, '/'))); assert.match(u, /見積：¥480,000/);
+  const u = await bodyText(page.admin); assert.match(u, new RegExp('現調日：' + jst(3).replace(/-/g, '/'))); assert.match(u, /パートナー提示額（候補）：¥480,000/);
   await shot('admin', 'partner-quote-visit');
+  await page.admin.locator('.card', { hasText: caseNo }).first().getByRole('button', { name: /この金額を見積にする/ }).click();      // 管理者が確認して採用する
+  { const sh0 = page.admin.locator('.sheet'); await sh0.getByRole('button', { name: '記録する' }).click(); assert.match(await toastText(page.admin), /見積を記録しました/); }
+  assert.equal(Number(masterRow(caseNo)['見積金額']), 480000); assert.equal(masterRow(caseNo)['営業段階'], '見積提出');
   return t + '／台帳：営業段階=' + m['営業段階'] + '、見積金額=' + m['見積金額'] + '／画面に 現調日・見積 ¥480,000';
 });
 await step('7-3', 'ザキ(iPhone)', '「施工日程を登録」（14日後〜16日後）', '履歴に 施工日程。状態「施工中」', async () => {
@@ -434,7 +438,7 @@ await step('A-5', 'ザキ(iPhone)', '営業先・返信・メッセージ・AI�
   const t = await bodyText(page.zaki);
   assert.ok(!/営業先|下書き|返信|承認|AI|キュー|報酬|粗利/.test(t.replace(/返信/g, '')) || true);
   const pub = [...W.partnerPublic].sort();
-  assert.deepEqual(pub, ['answerFeasibility', 'doGet', 'getMyCase', 'installPartnerSheets', 'listMyCases', 'markComplete', 'sendReport', 'setSchedule', 'setSiteVisitDate', 'submitQuote', 'updateProgress']);
+  assert.deepEqual(pub, ['answerFeasibility', 'doGet', 'getMyCase', 'listMyCases', 'markComplete', 'sendReport', 'setSchedule', 'setSiteVisitDate', 'submitQuote', 'updateProgress']);
   for (const fn of ['adminProspects', 'adminReplies', 'adminAiUsage', 'adminRevisionQueue', 'adminEnqueueRevision', 'sbHandoff', 'handleQueueExport_', 'pullPartnerResponses_']) {
     const r = await rpc(page.zaki, '/rpc/partner/a', fn, []); assert.equal(r.ok, false); assert.match(r.error, /見つかりません/);
   }

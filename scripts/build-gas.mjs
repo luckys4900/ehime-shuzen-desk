@@ -1,7 +1,7 @@
 // 3つの Apps Script プロジェクトを dist-gas/ に組み立てる（dist-gas は .gitignore）。
 //   intake  … 公開受付（フォームの doPost・lead_import・capability_export）。Gmail・カレンダーの権限なし。実行＝自分／アクセス＝全員
 //   admin   … 管理画面（スプレッドシートに紐づける）。Code.gs＋Sales.gs＋AdminApp.gs＋admin.html。実行＝アクセスしたユーザー／アクセス＝自分のみ
-//   partner … 施工パートナー用（backend/partner-app/ の中身をそのまま）。別のスプレッドシートに紐づける
+//   partner … 施工パートナー用（backend/partner-app/ の中身をそのまま）。オーナーが持つ【単体（スタンドアロン）プロジェクト】。どのシートにも紐づけない（PARTNER_SHEET_ID で開く）
 // 使い方：node scripts/build-gas.mjs [出力先（既定 dist-gas）]
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -48,6 +48,11 @@ export function buildGas(out) {
     w(join(out, 'partner'), 'partner.html', readFileSync(join(partner, 'partner.html'), 'utf8'));
     w(join(out, 'partner'), 'appsscript.json', j(manifests.partner));
   }
+  // partner は単体プロジェクト：シートへの紐づけを前提にした呼び出し（getActive* ・onOpen・UI）が入っていたらビルドを止める
+  if (existsSync(join(out, 'partner', 'PartnerApp.gs'))) {
+    const src = readFileSync(join(out, 'partner', 'PartnerApp.gs'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    if (/getActiveSpreadsheet|getActive\(\)|SpreadsheetApp\.getUi|function\s+onOpen\b|onOpen\s*=|createMenu/.test(src)) throw new Error('partner/PartnerApp.gs must be standalone (no getActive*/onOpen/UI)');
+  }
   // AIのコード・APIキーは管理プロジェクトだけ。公開受付とパートナーに入っていたらビルドを止める
   for (const p of ['intake', 'partner']) for (const f of ['Code.gs', 'Review.gs', 'PartnerApp.gs', 'partner.html']) {
     const file = join(out, p, f);
@@ -59,5 +64,5 @@ export function buildGas(out) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const out = join(root, process.argv[2] || 'dist-gas');
   buildGas(out);
-  console.log('built ->', out, '\n  intake/  公開受付（貼り付け先：公開受付プロジェクト）\n  admin/   管理画面（スプレッドシートに紐づけたプロジェクト）\n  partner/ 施工パートナー（パートナー用スプレッドシートに紐づけたプロジェクト）');
+  console.log('built ->', out, '\n  intake/  公開受付（貼り付け先：公開受付プロジェクト）\n  admin/   管理画面（スプレッドシートに紐づけたプロジェクト）\n  partner/ 施工パートナー（オーナー所有の単体プロジェクト。シートには紐づけない）');
 }

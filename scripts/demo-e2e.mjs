@@ -129,7 +129,8 @@ async function walk(vp, size) {
   await click(page.locator('#v-admin'), '管理者視点'); await click(nav('その他'), 'その他'); await click(btn(A, '施工パートナー連携'), '連携'); await shot('partner-admin');
   assert.match(await body(A), /パートナーの回答を取り込む（\d+件）/);
   await click(btn(A, 'パートナーの回答を取り込む'), '取り込む'); await toast(/件を取り込みました/); await page.waitForTimeout(200); await shot('partner-pulled');
-  assert.match(await body(A), /見積：¥480,000/);
+  assert.match(await body(A), /パートナー提示額（候補）：¥480,000/);                          // パートナーの金額は台帳の見積に入らない。管理者が確認して採用する
+  await click(btn(A, 'この金額を見積にする'), '提示額を採用'); await shot('quote-adopt-sheet'); await click(sheetBtn('記録する'), '記録する'); await toast(/見積を記録しました/);
 
   // ---- 成約 → 施工完了 → 報酬 ----
   flow = '10 成約→施工完了→報酬（作成・請求・入金）';
@@ -138,7 +139,7 @@ async function walk(vp, size) {
   await click(kc.locator('button').filter({ hasText: '成約にする' }), '成約にする'); await shot('won-sheet'); await click(sheetBtn('記録する'), '記録する'); await toast(/成約にしました/);
   const kc2 = A.locator('.card').filter({ hasText: '練習不動産管理株式会社' }).first(); await click(kc2.locator('button').filter({ hasText: '施工完了にする' }), '施工完了'); await click(sheetBtn('施工完了にする'), '確定'); await toast(/施工完了にしました/);
   const kc3 = A.locator('.card').filter({ hasText: '練習不動産管理株式会社' }).first(); await click(kc3.locator('button').filter({ hasText: '報酬を作る' }), '報酬へ'); await shot('fees-ready');
-  assert.match(await body(A), /デモ用の仮の値/);
+  assert.match(await body(A), /デモ用の架空の値/);
   await click(btn(A, '報酬を作る'), '報酬を作る'); await toast(/報酬を作りました/); await shot('fees-created');
   await click(btn(A, '請求済にする'), '請求済'); await click(sheetBtn('記録'), '記録'); await toast(/請求済にしました/);
   await click(btn(A, '入金を記録'), '入金'); await shot('fees-pay-sheet'); await click(sheetBtn('記録する'), '記録する'); await toast(/入金を記録しました/); await shot('fees-paid');
@@ -148,6 +149,11 @@ async function walk(vp, size) {
   flow = '11 その他の画面';
   await click(nav('その他'), 'その他'); await click(btn(A, 'フォローアップ'), 'フォローアップ'); await shot('followups');
   await click(nav('その他'), 'その他'); await click(btn(A, '夜間処理'), '夜間処理'); await shot('night');
+  // 選んだチャネルのタブは、保存・承認のあとの再描画でも変わらない（勝手に別のタブへ移らない）
+  await click(nav('その他'), 'その他'); await click(btn(A, '営業先一覧'), '営業先一覧'); await A.locator('button.card.block').first().click(); await A.locator('[role=tab]').first().waitFor();
+  await A.locator('[role=tab]').filter({ hasText: 'フォーム' }).first().click(); assert.equal(await A.locator('[role=tab]').filter({ hasText: 'フォーム' }).first().getAttribute('aria-selected'), 'true');
+  await A.locator('summary').filter({ hasText: '営業先の情報' }).click(); await A.locator('details button.primary').filter({ hasText: '保存' }).first().click(); await A.getByText('保存しました').first().waitFor({ timeout: 5000 }); await page.waitForTimeout(500);
+  assert.equal(await A.locator('[role=tab]').filter({ hasText: 'フォーム' }).first().getAttribute('aria-selected'), 'true', '保存のあとに、選んだタブが変わった');
   await click(nav('その他'), 'その他'); await click(btn(A, '初期設定・未確定事項'), '初期設定'); await shot('setup');
   const st = await A.locator('#main').textContent(); assert.match(st, /定時自動実行：無効（公式な確認待ち）/); assert.match(st, /クラウドAI方式/);
   await click(nav('その他'), 'その他'); await click(btn(A, '操作の履歴'), '履歴'); await shot('history'); assert.match(await body(A), /文面承認|フォーム送信/);

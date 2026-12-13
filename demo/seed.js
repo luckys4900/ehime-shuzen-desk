@@ -1,7 +1,7 @@
 /**
  * デモ用の初期データ（すべて架空）。実在の会社・人・番号・URLは使わない（example.com・555のダミー番号）。
  * 本物の Code.gs／Sales.gs／Review.gs の関数で作る（画面と同じ検証を通ったデータだけが入る）。
- * 報酬率は「デモ用の仮の値」としてここ（デモ）だけで入れる。本番の初期値ではない。
+ * 報酬率は「デモ用の架空の値」としてここ（デモ）だけで入れる。本番の初期値ではない。
  */
 (function (root) {
   var NAMES = [
@@ -48,7 +48,7 @@
     var now = new Date(), P = mock.state.props, book = mock.book('sheet1');
     Object.assign(P, { SHEET_ID: 'sheet1', PHOTO_FOLDER_ID: 'folder1', CASE_PREFIX: 'MAT', NOTIFY_EMAIL: 'desk@example.com', LP_BASE_URL: 'https://lp.example.com', PRODUCTION_LP_OK: 'true', LP_DEFAULT_PATH: '/repair/',
       ADMIN_EMAILS: 'demo-owner@example.com', SENDER_BLOCK: '――――――――\n愛媛修繕デスク（デモ・架空）\n運営者：架空 太郎\n連絡先：info@example.com', GMAIL_SCOPE_CONFIRMED: 'true',
-      FEE_RATE: '0.05', OUTREACH_DAILY_CAP: '10', OUTREACH_APPROVERS: '', QUEUE_TOKEN: 'demo-queue-token-0123456789-0123456789-abcdef', PARTNER_SHEETS: JSON.stringify({ 'partner@example.com': helpers.partnerSheetId }) });
+      FEE_RATE: '0.05', DEMO_FEE_NOTE: 'デモ用の架空の値', OUTREACH_DAILY_CAP: '10', OUTREACH_APPROVERS: '', QUEUE_TOKEN: 'demo-queue-token-0123456789-0123456789-abcdef', PARTNER_SHEETS: JSON.stringify({ 'partner@example.com': helpers.partnerSheetId }) });
     book.hdr['案件'] = S('CASE_HEADERS').slice(); book.rows['案件'] = []; book.hdr['協力事業者'] = S('PARTNER_HEADERS').slice(); book.rows['協力事業者'] = [];
     S('setupSales')();
     // 協力事業者（1社・架空）

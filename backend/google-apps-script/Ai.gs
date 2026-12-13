@@ -92,11 +92,13 @@ function aiCall_(kind, model, system, user, schema, maxTokens, cid, ch, now) {
   try { parsed = JSON.parse(text0); } catch (e2) { parsed = null; }
   var usage = parsed && parsed.usage ? parsed.usage : {}, inTok = Number(usage.input_tokens) || 0, outTok = Number(usage.output_tokens) || 0;
   if (code !== 200 || !parsed) {
-    var em = parsed && parsed.error ? String(parsed.error.message || '') : '', et = parsed && parsed.error ? String(parsed.error.type || '') : '', ec = parsed && parsed.error ? String(parsed.error.error_code || parsed.error.code || '') : '', raw = String(text0 || '');
+    var em = parsed && parsed.error ? String(parsed.error.message || '') : '', et = parsed && parsed.error ? String(parsed.error.type || '') : '', ec = parsed && parsed.error ? String((parsed.error.details && parsed.error.details.error_code) || parsed.error.error_code || parsed.error.code || '') : '', raw = String(text0 || '');
     var cause = '', stop = false;
     if (/credit balance is too low/i.test(em + raw)) { cause = '残高不足'; stop = true; }
     else if (code === 400 && /^You have reached your specified/.test(em)) { cause = '利用上限到達'; stop = true; }
     else if (code === 429 && ec === 'enforced_spend_limit_reached') { cause = '組織の月間上限到達'; stop = true; }
+    else if (code === 402 || et === 'billing_error') { cause = '残高・請求の問題'; stop = true; }
+    else if (code === 401 || code === 403 || et === 'authentication_error' || et === 'permission_error') { cause = '認証エラー（キーが無効、または権限がありません）'; stop = true; }
     else if (code === 429) { cause = '混雑で中断（残高とは無関係）'; }
     else if (code === 529 || code >= 500) { cause = '一時障害で中断'; }
     else cause = 'HTTP ' + code;

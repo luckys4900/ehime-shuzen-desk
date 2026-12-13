@@ -1,10 +1,15 @@
 // 愛媛修繕デスク：協力会社（パートナー）用ページ。マスター台帳（CRM）とは別のプロジェクト・別のスプレッドシート。
+// 【単体（スタンドアロン）プロジェクト】オーナーが所有し、どのスプレッドシートにも紐づけない。シートは PARTNER_SHEET_ID（スクリプト プロパティ）で開く。
+//   シートの編集者（パートナー）はスクリプトを編集できない。スクリプトの編集者はオーナーだけ。コンテナ紐づけ（getActive 系・onOpen）は使わない。
 // デプロイ：実行＝アクセスしたユーザー／アクセス＝Googleアカウントを持つ全員（＋下の許可リスト照合）。詳細は README.md。
 // このファイルは外部ライブラリに依存しない純粋な Apps Script（ブラウザ内のデモ用モックでも動かせる）。
 // 顧客の氏名・電話・メールの列は、このプロジェクトにもパートナー用シートにも存在しない。
 
 var CASE_SHEET = '担当案件';
 var ANSWER_SHEET = '回答';
+// 担当案件の「顧客同意(共有)」は管理側が書く印（同意済み＝○など）。パートナーが編集できるシートなので、これだけを信じず、
+// 状態（終了系）・担当者メールとも突き合わせる。印が無い・空・読めない列が無い場合は、写真リンクを出さない（出さない側に倒す）。
+var CONSENT_COL = '顧客同意(共有)';
 var CASE_HEADERS = ['案件番号', '割当日', '工事種別', '物件エリア', '建物種別', '修繕内容', '顧客の希望', '希望時期', '写真フォルダURL', '現地調査の要否', '管理者メモ', '回答期限', '状態', '担当者メール'];
 var ANSWER_HEADERS = ['回答ID', '案件番号', '日時', '種別', '値', '金額', '日付', '写真フォルダURL', 'メモ', '取込状態', '回答者メール'];
 var ANSWER_KINDS = ['対応可否', '現地確認日', '見積', '施工日程', '進捗', '完了', '報告'];
@@ -39,9 +44,11 @@ function requirePartner_() {
   return email;
 }
 
+/** 単体プロジェクト：必ず PARTNER_SHEET_ID で開く（getActiveSpreadsheet は使わない）。未設定なら拒否 */
 function openBook_() {
   var id = PropertiesService.getScriptProperties().getProperty('PARTNER_SHEET_ID');
-  return id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!id) fail_('パートナー用シートが設定されていません。管理者にお問い合わせください。');
+  return SpreadsheetApp.openById(id);
 }
 function readTable_(name, headers) {
   var sh = openBook_().getSheetByName(name);
@@ -131,6 +138,18 @@ function latest_(answers, kind) {
   answers.forEach(function (a) { if (a.kind === kind) found = a; });
   return found;
 }
+/** 管理側が書く同意の印。○・同意・同意済み・はい・TRUE・yes・1 のみ真。空・その他・列なしは偽 */
+function consentGiven_(row) { return /^(○|〇|同意|同意済み?|はい|true|yes|y|1)$/i.test(normState_(row[CONSENT_COL])); }
+/** 写真フォルダのリンクを返してよいか：終了系でない・同意の印がある・DriveのURL。どれか欠ければ空 */
+function photoLinkFor_(row) {
+  if (isClosedByAdmin_(row) || !consentGiven_(row)) return '';
+  var p = str_(row['写真フォルダURL']);
+  return isDriveUrl_(p) ? p : '';
+}
+function ownerShareAddress_() {
+  var v = String(PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL') || '').trim();
+  return /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(v) && v.length <= 100 ? v : '';
+}
 function needsSiteVisit_(row) { return /^(要|必要|あり|はい|yes|y|○|〇|true)/i.test(str_(row['現地調査の要否'])); }
 /** 状態の表記ゆれ（全角・前後の空白）を吸収して照合する。管理側が 担当案件 の「状態」にこれらの値を入れると、書き込みはすべて拒否される */
 function normState_(v) { var s = str_(v); try { s = s.normalize('NFKC'); } catch (e) { /* 古い環境では正規化なし */ } return s.replace(/\s+/g, ''); }
@@ -201,12 +220,12 @@ function getMyCase(caseNo) {
   var email = requirePartner_();
   var row = findMyCase_(email, caseNo), no = str_(row['案件番号']);
   var answers = myAnswers_(email, no);
-  var photo = str_(row['写真フォルダURL']);
   var s = summary_(row, answers);
   s.repairText = mask_(str_(row['修繕内容']));
   s.wish = mask_(str_(row['顧客の希望']));
   s.wishPeriod = str_(row['希望時期']);
-  s.photoFolderUrl = isDriveUrl_(photo) ? photo : '';
+  s.photoFolderUrl = photoLinkFor_(row);   // 終了した案件・同意の印が無い案件では返さない
+  s.shareWith = ownerShareAddress_();   // 完了写真の共有先（管理者のアカウント）。スクリプト プロパティ OWNER_EMAIL。無ければ空（画面は「管理者のGoogleアカウント」と表示）
   s.siteVisitNeeded = needsSiteVisit_(row);
   s.adminMemo = mask_(str_(row['管理者メモ']));
   s.version = versionOf_(row, answers);
@@ -317,16 +336,8 @@ function sendReport(caseNo, text, kind, requestId) {
   return append_(email, caseNo, '報告', { value: k, memo: m }, { requestId: requestId });
 }
 
-/** 初回の準備用：シートと見出し行がなければ作る（データは書かない）。オーナー自身を PARTNER_EMAILS に入れて実行する */
-function installPartnerSheets() {
-  requirePartner_();
-  var book = openBook_();
-  [[CASE_SHEET, CASE_HEADERS], [ANSWER_SHEET, ANSWER_HEADERS]].forEach(function (p) {
-    var sh = book.getSheetByName(p[0]) || book.insertSheet(p[0]);
-    if (sh.getLastRow() === 0) sh.appendRow(p[1]);
-  });
-  return { ok: true };
-}
+// シート・見出しの準備は、オーナーが管理画面の「割り当て」（足りないシートと見出しを自動作成）か手作業で行う。
+// パートナーのウェブアプリからは、シートを作る関数を呼べないようにしてある（google.script.run で呼ばれるため）。
 
 function doGet() {
   try { requirePartner_(); } catch (e) {

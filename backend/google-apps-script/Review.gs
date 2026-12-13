@@ -57,16 +57,21 @@ function auditsByCompany_() {
 }
 function latestAudit_(cid, ch) { var a = auditsByCompany_().latest[cid]; return a && a[ch] ? a[ch] : null; }
 
-/** 取り込みの法人ID（CSV・JSON の値）から、法人シートの法人IDを引く。無ければ ''（営業先評価の取込ID経由も見る） */
-function resolveCompanyId_(importId) {
+/**
+ * 取り込みの法人ID（CSV・JSON の値）から、法人シートの法人IDを引く。取込IDの対応（営業先評価の「取込ID」列）を先に見る。
+ * 対応が無いときだけ、同じIDの実在の法人に当てる（名前が分かるときは、名前が一致する場合だけ。別の会社のIDに誤って結びつけない）。無ければ ''
+ */
+function resolveCompanyId_(importId, name) {
   var id = str_(importId, 40).trim();
   if (!id) return '';
-  if (findCompanyById_(id)) return id;
   var hit = '';
   ((readTable_(PROSPECT_SHEET) || { rows: [] }).rows).forEach(function (r) { if (String(r.o['取込ID']) === id && r.o['法人ID']) hit = String(r.o['法人ID']); });
-  return hit;
+  if (hit) return hit;
+  var f = findCompanyById_(id);
+  if (!f) return '';
+  if (name && normalizeCompanyName_(str_(name, 200)) !== normalizeCompanyName_(String(f.row.o['法人名'] || ''))) return '';
+  return id;
 }
-
 
 function companyFacts_(cid) {
   var f = findCompanyById_(cid), ev = latestEvals_()[cid] || {}, c = f ? f.row.o : {};
@@ -148,7 +153,7 @@ function applyAuditToRow_(a, f, note) {
     setCellByName_(t.sheet, t.headers, n, '重大欠陥', f.hard ? 'TRUE' : ''); setCellByName_(t.sheet, t.headers, n, '指摘', cellFor_('指摘', f.findings.join('\n')));
     setCellByName_(t.sheet, t.headers, n, '状態', f.state);
     setCellByName_(t.sheet, t.headers, n, '不合格理由', cellFor_('不合格理由', f.state === '合格' ? '' : f.failReason || '')); setCellByName_(t.sheet, t.headers, n, '対応案', f.state === '合格' ? '' : f.nextAction || '');
-    if (f.state !== '合格' && wasApproved) { setCellByName_(t.sheet, t.headers, n, '承認', ''); setCellByName_(t.sheet, t.headers, n, '承認者', ''); setCellByName_(t.sheet, t.headers, n, '承認日時', ''); }
+    if ((f.state !== '合格' && wasApproved) || (f.state === '合格' && ['保留', '要再確認'].indexOf(String(a.o['承認'])) >= 0)) { setCellByName_(t.sheet, t.headers, n, '承認', ''); setCellByName_(t.sheet, t.headers, n, '承認者', ''); setCellByName_(t.sheet, t.headers, n, '承認日時', ''); }       // 不合格になった承認は取り消す。再監査で合格した「保留」「要再確認」は、承認待ちに戻す
     setCellByName_(t.sheet, t.headers, n, '修正履歴', cellFor_('修正履歴', (String(a.o['修正履歴'] || '') ? String(a.o['修正履歴']) + '／' : '') + note + '：' + f.total + '点・' + f.state));
   });
   return { wasApproved: wasApproved };
@@ -197,12 +202,17 @@ function importAuditItem_(it, now) {
   if (ch !== 'phone' && !subject) return { ok: false, reason: '件名が空（メール・フォーム）' };
   var af = auditFields_(it, subject, body, cid);
   if (!af.ok) return af;
+  var sb = it.send_block === undefined || it.send_block === null ? '' : (typeof it.send_block === 'string' ? str_(it.send_block, 100).trim() : null);
+  if (sb === null) return { ok: false, reason: 'send_block は文字列' };
   var f = af.fields, al = auditsByCompany_().all[cid] || {}, prev = (al[ch] || []).filter(function (r) { return versionCmp_(r.o['版'], ver) === 0; })[0];
   if (prev) {
-    if (String(prev.o['本文']) === body && String(prev.o['件名']) === subject) return { ok: true, unchanged: true, state: String(prev.o['状態']) };
+    if (String(prev.o['本文']) === body && String(prev.o['件名']) === subject) {
+      if (String(prev.o['送付保留'] || '') !== sb) withLock_(function () { var t = mustTable_(AUDIT_SHEET); setCellByName_(t.sheet, t.headers, prev.n, '送付保留', cellFor_('送付保留', sb)); });       // 文面は同じで、送付保留だけが変わった
+      return { ok: true, unchanged: true, state: String(prev.o['状態']) };
+    }
     return { ok: false, reason: '同じ版（' + ver + '）に別の内容がある。版を上げて取り込む（承認済みの文面は上書きしません）' };
   }
-  var row = { '法人ID': cid, 'チャネル': ch, '版': ver, '件名': subject, '本文': body, '合計点': f.total, '重大欠陥': f.hard ? 'TRUE' : '', '指摘': f.findings.join('\n'), '状態': f.state, '承認': '', '承認者': '', '承認日時': '', '修正履歴': '取り込み', '取込日時': nowStr_(now) };
+  var row = { '法人ID': cid, 'チャネル': ch, '版': ver, '件名': subject, '本文': body, '合計点': f.total, '重大欠陥': f.hard ? 'TRUE' : '', '指摘': f.findings.join('\n'), '状態': f.state, '承認': '', '承認者': '', '承認日時': '', '修正履歴': '取り込み', '取込日時': nowStr_(now), '送付保留': sb };
   AUDIT_SCORE_KEYS.forEach(function (key) { row[key] = f.scores[key]; });
   appendAuditVersion_(cid, ch, row);
   return { ok: true, state: f.state };
@@ -229,7 +239,8 @@ function leaseTime_(v) {
 }
 function queueRows_() { return (readTable_(QUEUE_SHEET) || { rows: [] }).rows; }
 /** 画面から依頼を登録する。最新版の文面と指示だけを入れる（個人情報は入れない）。同じ版に未処理の依頼があれば重ねない */
-function enqueueRevision_(cid, ch, instruction, now) {
+var QUEUE_AUDIT_ONLY_ = '【監査のみ】';
+function enqueueRevision_(cid, ch, instruction, now, auditOnly) {
   now = now || new Date();
   cid = str_(cid, 20); ch = channelKey_(ch);
   var who = whoHuman_();
@@ -239,7 +250,7 @@ function enqueueRevision_(cid, ch, instruction, now) {
   if (isBlockedCo_(f.row.o)) return fail_('blocked', '除外・再連絡禁止の会社の文面は依頼できません');
   var a = latestAudit_(cid, ch);
   if (!a) return fail_('no_message', 'もとの文面がありません');
-  var ins = str_(instruction, 500).trim();
+  var ins = auditOnly ? QUEUE_AUDIT_ONLY_ + '文面は直さず、監査だけをお願いします' : str_(instruction, 500).trim();
   if (queueRows_().some(function (r) { return String(r.o['法人ID']) === cid && String(r.o['channel']) === ch && String(r.o['対象version']) === String(a.o['版']) && ['未処理', '処理中'].indexOf(String(r.o['状態'])) >= 0; })) return fail_('already', 'この版にはすでに修正依頼があります（処理が済むまで重ねて登録しません）');
   var id = withLock_(function () { var t = mustTable_(QUEUE_SHEET), rid = nextSeqId_('Q', 4); appendObj_(t.sheet, t.headers, { '依頼ID': rid, '法人ID': cid, 'channel': ch, '対象version': a.o['版'], '修正指示': ins || '（指示なし：監査と、必要なら直しをお願いします）', '監査基準': AUDIT_RUBRIC_VERSION, '状態': '未処理', '結果version': '', '依頼者': who, '依頼日時': nowStr_(now), '処理日時': '', 'エラー内容': '' }); return rid; });
   logHistory_('修正依頼', id, '登録', '', channelLabel_(ch) + ' 版' + a.o['版'], ins || '指示なし', now);
@@ -281,6 +292,7 @@ function sweepLeases_(now) {
 function handleQueueExport_(d, now) {
   var denied = queueGate_(d, now);
   if (denied) return denied;
+  return withLock_(function () {                                               // 貸し出しの判定と書き込みを、ひとつのロックの中で行う（同時に2台が取っても重複しない）
   var max = Math.min(Math.max(Math.floor(Number(d.max)) || QUEUE_MAX_EXPORT, 1), QUEUE_MAX_EXPORT), mins = limitFromProp_('QUEUE_LEASE_MINUTES', 30), items = [];
   sweepLeases_(now);
   queueRows_().filter(function (r) { return String(r.o['状態']) === '未処理'; }).slice(0, max).forEach(function (r) {
@@ -293,6 +305,7 @@ function handleQueueExport_(d, now) {
     queueSet_(r.n, { '状態': '処理中', '処理日時': nowStr_(now), 'lease_id': lease, 'lease_expires': nowStr_(exp) });
   });
   return { ok: true, count: items.length, items: items };
+  });
 }
 
 /** リースの確認：{row} か null（番号・lease_id が一致し、処理中で、期限内のものだけ） */
@@ -342,6 +355,7 @@ function handleQueueImport_(d, now) {
   var denied = queueGate_(d, now);
   if (denied) return denied;
   if (!Array.isArray(d.results) || d.results.length > QUEUE_MAX_EXPORT || JSON.stringify(d.results).length > QUEUE_MAX_BYTES) return { ok: false, error: 'bad_request' };
+  return withLock_(function () {
   sweepLeases_(now);
   var res = { ok: true, done: 0, errors: 0, released: 0, duplicate: 0, rejected: 0, stale: 0 };
   d.results.forEach(function (it) {
@@ -384,4 +398,5 @@ function handleQueueImport_(d, now) {
     res.done++;
   });
   return res;
+  });
 }

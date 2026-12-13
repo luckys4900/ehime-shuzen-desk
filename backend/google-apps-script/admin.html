@@ -96,7 +96,7 @@ function api(name) {
 }
 var yen = function (n) { return n === null || n === undefined || n === '' ? '—' : '¥' + Number(n).toLocaleString('ja-JP'); };
 var CH = { email: 'メール', form: 'フォーム', phone: '電話' }, CHS = ['email', 'form', 'phone'];
-var state = { screen: 'home', arg: '', counts: {}, user: '', ai: null, phoneChoices: [] };
+var state = { screen: 'home', arg: '', counts: {}, user: '', ai: null, phoneChoices: [], tab: {}, openToday: {} };
 var main = $('#main');
 
 // ---------- 共通部品 ----------
@@ -162,9 +162,9 @@ function openExternal(url) {
   if (DEMO) { toast('デモのため外部ページは開きません（実際は新しいタブで開きます）'); return; }
   window.open(url, '_blank', 'noopener');
 }
-function gateBadge(g) { return g === 'PASS' ? badge('ゲート通過', 'ok') : g === 'FAIL' ? badge('ゲート不通過', 'bad') : g ? badge('ゲート確認待ち', 'warn') : null; }
+function gateBadge(g) { return g === 'PASS' ? badge('営業対象：OK', 'ok') : g === 'FAIL' ? badge('営業対象：対象外', 'bad') : g ? badge('営業対象：確認待ち', 'warn') : null; }
 function approvalBadge(s) {
-  return { approved: badge('承認済み', 'ok'), ready: badge('合格・未承認', 'info'), fail: badge('不合格', 'bad'), unaudited: badge('未監査', 'warn'), hold: badge('保留', 'warn'), excluded: badge('除外', 'bad'), recheck: badge('要再確認', 'warn'), reaudit: badge('要再監査', 'warn'), none: badge('文面なし', 'mute') }[s] || badge(s, 'mute');
+  return { approved: badge('承認済み', 'ok'), ready: badge('合格・未承認', 'info'), fail: badge('不合格', 'bad'), unaudited: badge('未監査', 'warn'), hold: badge('保留', 'warn'), excluded: badge('除外', 'bad'), recheck: badge('要再確認', 'warn'), reaudit: badge('要再監査', 'warn'), none: badge('文面なし', 'mute'), sendblock: badge('品質合格・送付保留', 'warn') }[s] || badge(s, 'mute');
 }
 function pipeline(stages, cur) { return h('div', { class: 'pipeline', 'aria-label': '段階' }, stages.map(function (s) { return h('span', { class: s === cur ? 'on' : '', text: s }); })); }
 var CASE_STAGES = ['案件相談', '施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金'];
@@ -200,6 +200,7 @@ function demoNote(t) { return DEMO ? h('p', null, h('span', { class: 'demo-note'
 // ---------- 会社カード ----------
 function msgStatusLine(m) {
   var out = [approvalBadge(m.status)];
+  if (m.sendBlock && m.state === '合格') { out.splice(0, out.length); out.push(badge('品質合格・送付保留（' + m.sendBlock + '）', 'warn'), badge('合格 ' + m.total + '点', 'ok')); return out; }
   if (m.state === '合格' || m.state === '不合格') out.push(badge(m.state + ' ' + m.total + '点', m.state === '合格' ? 'ok' : 'bad'));
   return out;
 }
@@ -224,19 +225,35 @@ function messagePanel(c, ch, reload) {
   if (m.approver) det.appendChild(h('p', { class: 'muted', text: '承認：' + m.approver + '（' + m.approvedAt + '）' }));
   if (m.history.length) { det.appendChild(h('h3', { text: '前の版' })); det.appendChild(h('ul', { class: 'plain' }, m.history.map(function (x) { return h('li', null, h('b', { text: '版' + x.version + ' ' }), badge(x.state + (x.total !== '' ? ' ' + x.total + '点' : ''), x.state === '合格' ? 'ok' : 'mute'), x.approval ? badge(x.approval, 'warn') : null, h('div', { class: 'muted', text: x.note || '' })); }))); }
   box.appendChild(det);
-  var ed = h('details', null, h('summary', { text: '文面を直す・修正を頼む' }));
-  var ins = textArea('', 2); ins.setAttribute('aria-label', '修正の依頼（任意）');
-  ed.appendChild(field('修正の依頼（任意）', ins));
-  var aiOn = state.ai && state.ai.enabled;
-  ed.appendChild(h('div', { class: 'row', style: 'margin-top:8px' },
-    h('button', { class: 'grow', text: '修正依頼に登録', onclick: function () { act(call('adminEnqueueRevision', c.id, ch, ins.value), '修正依頼に登録しました。PCのClaude Codeで処理します', reload); } }),
-    h('button', { class: 'grow', text: 'AIに修正を依頼', disabled: !aiOn, onclick: function () { act(call('adminAiRewrite', c.id, ch, ins.value), function (r) { return '新しい版（版' + r.version + '・未監査）を作りました。内容を確認し、監査してください'; }, reload); } }),
-    h('button', { class: 'grow', text: 'AIで再監査', disabled: !aiOn, onclick: function () { act(call('adminAiAudit', c.id, ch, ''), function (r) { return '再監査：' + r.state + '（' + r.total + '点）'; }, reload); } })));
-  ed.appendChild(h('p', { class: 'muted', text: aiOn ? 'クラウドAI方式：オン（日・月の上限あり）。実接続未確認（模擬テストのみ）' : 'AI機能はオフ（修正依頼キューに登録できます）。クラウドAI方式：未設定（APIキー未登録）。実接続未確認（模擬テストのみ）' }));
+  var mode = state.ai && state.ai.mode, pcMode = mode === 'pc_claude_code', aiOn = !!(state.ai && state.ai.enabled);
+  var passedBefore = m.state !== '合格' && m.history.some(function (x) { return x.state === '合格'; });
+  if (m.status === 'unaudited' || m.status === 'reaudit') {
+    var way = h('div', { class: 'status warn', role: 'note' }, h('div', null, h('b', { text: '直した文面は、監査に通るまで承認できません。' }), h('div', { text: '次のどれかを選びます。' }),
+      h('ul', { class: 'plain' },
+        h('li', { text: '直す前に合格していた版があれば、「元の合格版に戻す」で戻せます（合格のまま、承認だけ改めて行います）。' }),
+        h('li', { text: 'PC・Claude Code方式なら、「監査を依頼」で、PCのClaude Codeに監査だけを頼めます。' }),
+        h('li', { text: 'クラウドAI方式（現在は使えません）なら、「AIで再監査」で監査できます。' }))));
+    box.appendChild(way);
+  }
+  var acts = h('div', { class: 'row', style: 'margin:8px 0' });
+  if (passedBefore) acts.appendChild(h('button', { class: 'primary grow', text: '元の合格版に戻す', onclick: function () { confirmSheet('元の合格版に戻す', ['最後に合格した版の内容に戻し、新しい版として保存します（合格は引き継ぎます）。承認は、改めて行います。いまの版は履歴に残ります。'], '戻す', function () { act(call('adminRestorePassed', c.id, ch), function (r) { return '版' + r.from + 'の内容に戻しました（新しい版' + r.version + '・合格・承認待ち）'; }, reload); }); } }));
+  if (m.state !== '合格' && m.state !== '不合格') acts.appendChild(h('button', { class: 'grow', text: '監査を依頼（PC・Claude Code方式で監査のみ）', disabled: !pcMode, onclick: function () { act(call('adminEnqueueAudit', c.id, ch), '監査の依頼を登録しました。PCのClaude Codeが処理します', reload); } }));
+  if (acts.children.length) { box.appendChild(acts); if (!pcMode && m.state !== '合格' && m.state !== '不合格') box.appendChild(h('p', { class: 'muted', text: '「監査を依頼」は、初期設定でAI実行方式を「PC・Claude Code方式」にすると使えます。' })); }
+  var ed = h('details', null, h('summary', { text: '文面を直す' + (pcMode ? '・修正を頼む' : '') }));
+  if (pcMode) {
+    var ins = textArea('', 2); ins.setAttribute('aria-label', '修正の依頼（任意）');
+    ed.appendChild(field('修正の依頼（任意）', ins));
+    ed.appendChild(h('div', { class: 'row', style: 'margin-top:8px' },
+      h('button', { class: 'grow', text: '修正依頼に登録（PC・Claude Code方式）', onclick: function () { act(call('adminEnqueueRevision', c.id, ch, ins.value), '修正依頼に登録しました。PCのClaude Codeで処理します', reload); } }),
+      h('button', { class: 'grow', text: 'AIに修正を依頼', disabled: !aiOn, onclick: function () { act(call('adminAiRewrite', c.id, ch, ins.value), function (r) { return '新しい版（版' + r.version + '・未監査）を作りました。内容を確認し、監査してください'; }, reload); } }),
+      h('button', { class: 'grow', text: 'AIで再監査', disabled: !aiOn, onclick: function () { act(call('adminAiAudit', c.id, ch, ''), function (r) { return '再監査：' + r.state + '（' + r.total + '点）'; }, reload); } })));
+  }
+  ed.appendChild(h('p', { class: 'muted', text: (pcMode ? 'PC・Claude Code方式：修正と監査を、PCのClaude Codeに頼めます。' : '手動編集方式：文面は自分で直します。直した文面を監査するには、AI実行方式を「PC・Claude Code方式」にしてください。') + ' クラウドAI方式：' + (aiOn ? 'オン（日・月の上限あり）' : '未設定（APIキー未登録）') + '。実接続未確認（模擬テストのみ）' }));
   var s2 = textInput('text', m.subject), b2 = textArea(m.body, 6);
-  ed.appendChild(h('h3', { text: '自分で直す（新しい版になり、承認はやり直し）' }));
-  if (ch !== 'phone') ed.appendChild(field('件名', s2)); ed.appendChild(field('本文', b2));
-  ed.appendChild(h('button', { text: '新しい版として保存', onclick: function () { act(call('adminEditMessage', c.id, ch, s2.value, b2.value, ''), function (r) { return '版' + r.version + 'を保存しました（未監査）'; }, reload); } }));
+  ed.appendChild(h('h3', { text: '自分で直す（新しい版になり、承認と監査はやり直し）' }));
+  if (ch !== 'phone') ed.appendChild(field('件名', s2)); ed.appendChild(field('本文（{LP_URL} の部分には、サイトのURLが入ります）', b2));
+  var doSave = function () { act(call('adminEditMessage', c.id, ch, s2.value, b2.value, ''), function (r) { return '版' + r.version + 'を保存しました（未監査・承認は取り消し済み）'; }, reload); };
+  ed.appendChild(h('button', { text: '新しい版として保存', onclick: function () { if (m.status === 'approved') confirmSheet('承認済みの文面を直す', ['保存すると承認が取り消され、再監査が必要になります。'], '保存する', doSave); else doSave(); } }));
   box.appendChild(ed);
   return box;
 }
@@ -245,8 +262,8 @@ function nextStep(c, ch, reload) {
   var step = function (title, desc) { box.appendChild(h('p', null, h('b', { text: '次にやること：' + title }))); if (desc) box.appendChild(h('p', { class: 'muted', text: desc })); };
   if (c.blocked) { box.appendChild(h('p', { class: 'muted', text: '再連絡できないため、操作はありません。' })); return box; }
   if (s === 'approve') {
-    var m = c.messages[ch]; step(who + 'の文面を承認する', m && m.state === '合格' ? '承認するのは人だけです。承認しても、送信はされません。' : m ? '文面が「' + m.state + '」のため承認できません。直して監査をやり直してください。' : '文面がありません。');
-    if (m) box.appendChild(h('button', { class: 'primary block', text: 'この' + who + 'の文面を承認', disabled: m.state !== '合格', onclick: function () { act(call('adminApprove', c.id, ch), '承認しました', reload); } }));
+    var m = c.messages[ch]; step(who + 'の文面を承認する', m && m.state === '合格' && m.sendBlock ? '品質は合格ですが、送付保留中のため承認できません（' + m.sendBlock + '）。' : m && m.state === '合格' && ['保留', '除外', '要再確認'].indexOf(m.approval) >= 0 ? '「' + m.approval + '」のため承認できません。新しい版を作るか、再監査して合格すると、承認待ちに戻ります。' : m && m.state === '合格' ? '承認するのは人だけです。承認しても、送信はされません。' : m ? '文面が「' + m.state + '」のため承認できません。直して監査をやり直してください。' : '文面がありません。');
+    if (m) box.appendChild(h('button', { class: 'primary block', text: 'この' + who + 'の文面を承認', disabled: m.state !== '合格' || !!m.sendBlock || ['保留', '除外', '要再確認'].indexOf(m.approval) >= 0, onclick: function () { act(call('adminApprove', c.id, ch), '承認しました', reload); } }));
   } else if (ch === 'email') {
     if (s === 'draft') { step('Gmailの下書きを作る', '送信はしません。下書きを開いて、自分で送ります。'); box.appendChild(h('button', { class: 'primary block', text: '下書きを作る', onclick: function () { act(call('adminDraftEmail', c.id), '下書きを作りました（送っていません）', reload); } })); if (!c.email) box.appendChild(h('p', { class: 'muted', text: '※先に「営業先の情報」で営業用メールと取得元を登録してください。' })); }
     else if (s === 'send_in_gmail') { step('Gmailで下書きを開いて、自分で送る'); box.appendChild(h('a', { class: 'btn primary block', href: 'https://mail.google.com/mail/u/0/#drafts', target: '_blank', rel: 'noopener', text: 'Gmailで下書きを開く', onclick: function (e) { if (DEMO) { e.preventDefault(); toast('デモのためGmailは開きません'); } } })); box.appendChild(h('button', { class: 'block', style: 'margin-top:8px', text: '送信を確認する（同期）', onclick: function () { act(call('adminSync'), '同期しました', reload); } })); }
@@ -291,10 +308,10 @@ function prospectCard(c, reload, opts) {
     card.appendChild(d);
     card.appendChild(h('div', { class: 'status warn' }, h('div', null, h('b', { text: '未確定事項' }), h('div', { text: c.eval.unknowns || '（なし）' }))));
   } else card.appendChild(h('p', { class: 'muted', text: 'この会社の評価（点数）はまだ取り込まれていません。' }));
-  var cur = opts.channel || c.channel || 'email';
+  var cur = state.tab[c.id] || opts.channel || c.channel || 'email';
   card.appendChild(h('h3', { text: '提案文面' }));
   var tabs = h('div', { class: 'tabs', role: 'tablist' }), panel = h('div');
-  var show = function (ch) { cur = ch; Array.prototype.forEach.call(tabs.children, function (b) { b.setAttribute('aria-selected', b.dataset.ch === ch ? 'true' : 'false'); }); panel.textContent = ''; panel.appendChild(h('div', null, messagePanel(c, ch, reload), nextStep(c, ch, reload))); };
+  var show = function (ch) { cur = ch; state.tab[c.id] = ch; Array.prototype.forEach.call(tabs.children, function (b) { b.setAttribute('aria-selected', b.dataset.ch === ch ? 'true' : 'false'); }); panel.textContent = ''; panel.appendChild(h('div', null, messagePanel(c, ch, reload), nextStep(c, ch, reload))); };
   CHS.forEach(function (ch) { tabs.appendChild(h('button', { role: 'tab', 'data-ch': ch, 'aria-selected': 'false', text: CH[ch] + (c.messages[ch] ? '' : '（なし）'), onclick: function () { show(ch); } })); });
   card.appendChild(tabs); card.appendChild(panel); show(cur);
   if (!c.blocked) {
@@ -335,9 +352,17 @@ SCREENS.home = function () {
 SCREENS.today = function () {
   return Promise.all([call('adminToday'), call('adminAiUsage')]).then(function (rs) {
     var d = rs[0]; state.phoneChoices = d.phoneChoices; state.ai = rs[1];
-    var root = h('div', null, h('h2', { text: '今日の営業（' + (d.tasks.length + d.leads.length) + '件）' }), h('p', { class: 'muted', text: '承認済みの文面がある会社を、評価の高い順に並べています。1件ずつ「次にやること」のボタンを押してください。' }), demoNote('デモ：メールは送られません。下書きまでです'));
+    var root = h('div', null, h('h2', { text: '今日の営業（' + (d.tasks.length + d.leads.length) + '件）' }), h('p', { class: 'muted', text: '承認済みの文面がある会社を、評価の高い順に並べています。会社の行をタップすると、詳細と「次にやること」のボタンが開きます。再連絡できない会社・返信や案件がある会社は出しません。' }), demoNote('デモ：メールは送られません。下書きまでです'));
     if (!d.tasks.length && !d.leads.length) root.appendChild(h('div', { class: 'card' }, h('p', { text: '今日やる営業はありません。' }), h('button', { class: 'primary', text: '承認できる文面を見る', onclick: function () { go('drafts'); } })));
-    d.tasks.forEach(function (c) { root.appendChild(prospectCard(c, render, { channel: c.openChannels && c.openChannels[0] })); });
+    var STEP = { approve: '承認する', draft: '下書きを作る', send_in_gmail: 'Gmailで送る', need_url: 'フォームのURLを登録', send: 'フォームに送る', call: '電話する', sent: '送信済み' };
+    d.tasks.forEach(function (c, i) {
+      var ch0 = (c.openChannels && c.openChannels[0]) || c.channel, det = h('details', { class: 'card today-row' }), built = false;
+      det.appendChild(h('summary', null, h('span', { class: 'grow' }, h('b', { text: c.name }), ' ', c.rank ? badge('ランク ' + c.rank, 'info') : null, ' ', h('span', { class: 'muted', text: (c.total === null || c.total === '' ? '' : c.total + '点・') + CH[ch0] + '：' + (STEP[c.steps[ch0]] || '') }))));
+      var build = function () { if (built) return; built = true; det.appendChild(prospectCard(c, render, { channel: ch0 })); };
+      det.addEventListener('toggle', function () { state.openToday[c.id] = det.open; if (det.open) build(); });
+      root.appendChild(det);
+      if (state.openToday[c.id] === undefined ? i === 0 : state.openToday[c.id]) { det.open = true; build(); }
+    });
     d.leads.forEach(function (l) { root.appendChild(leadCard(l)); });
     return root;
   });
@@ -356,7 +381,7 @@ SCREENS.prospects = function () {
     var f = { gate: '', stage: '', ch: '', ap: '' };
     var sel = function (label, key, opts) { var s = h('select', { 'aria-label': label }); s.appendChild(h('option', { value: '', text: label + '：すべて' })); opts.forEach(function (o) { s.appendChild(h('option', { value: o[0], text: o[1] })); }); s.onchange = function () { f[key] = s.value; draw(); }; return s; };
     root.appendChild(q); root.appendChild(h('div', { class: 'row', style: 'margin:8px 0' },
-      sel('ゲート', 'gate', [['PASS', '通過'], ['確認待ち', '確認待ち'], ['FAIL', '不通過']]), sel('段階', 'stage', d.stages.map(function (x) { return [x, x]; })), sel('チャネル', 'ch', [['email', 'メール'], ['form', 'フォーム'], ['phone', '電話']]), sel('承認', 'ap', [['approved', '承認済み'], ['ready', '承認待ち（合格）'], ['fail', '不合格あり'], ['blocked', '連絡不可']])));
+      sel('営業対象の確認', 'gate', [['PASS', 'OK'], ['確認待ち', '確認待ち'], ['FAIL', '対象外']]), sel('段階', 'stage', d.stages.map(function (x) { return [x, x]; })), sel('チャネル', 'ch', [['email', 'メール'], ['form', 'フォーム'], ['phone', '電話']]), sel('承認', 'ap', [['approved', '承認済み'], ['ready', '承認待ち（合格）'], ['fail', '不合格あり'], ['blocked', '連絡不可']])));
     root.appendChild(h('button', { text: '＋ 営業先を追加', onclick: addCompanySheet })); root.appendChild(list);
     function draw() {
       list.textContent = '';
@@ -396,16 +421,16 @@ SCREENS.prospect = function (id) {
 SCREENS.drafts = function () {
   return Promise.all([call('adminBulkCandidates'), call('adminRevisionQueue'), call('adminProspects'), call('adminAiUsage')]).then(function (rs) {
     var b = rs[0], q = rs[1], pr = rs[2], ai = rs[3], root = h('div', null, h('h2', { text: '下書き・承認' }));
-    root.appendChild(h('h3', { text: '承認できる文面（合格・ゲート通過だけ）' }));
-    root.appendChild(h('p', { class: 'muted hint', text: '不合格の文面や、会社のゲートが通っていないものは、ここに出ません。承認しても何も送られません。承認は会社ごとに履歴へ残ります。' }));
+    root.appendChild(h('h3', { text: '承認できる文面（合格・営業対象OKだけ）' }));
+    root.appendChild(h('p', { class: 'muted hint', text: '不合格の文面や、営業対象の確認が済んでいないものは、ここに出ません。承認しても何も送られません。承認は会社ごとに履歴へ残ります。' }));
     var checks = [], list = h('div');
     if (!b.items.length) list.appendChild(h('p', { text: '承認待ちの合格文面はありません。' }));
-    b.items.forEach(function (it, i) { var cb = h('input', { type: 'checkbox', id: 'bc' + i, style: 'width:24px;height:24px;flex:none' }); checks.push(cb); list.appendChild(h('div', { class: 'card row', style: 'flex-wrap:nowrap' }, cb, h('label', { for: 'bc' + i, style: 'margin:0;color:inherit;flex:1;min-height:44px;display:flex;flex-direction:column;justify-content:center' }, h('b', { text: it.name }), h('span', { class: 'muted', text: CH[it.channel] + '・版' + it.version + '・' + it.score + '点・ランク' + (it.rank || '—') })), h('button', { text: '見る', onclick: function () { go('prospect', it.cid); } }))); });
+    b.items.forEach(function (it, i) { var cb = h('input', { type: 'checkbox', id: 'bc' + i, style: 'width:24px;height:24px;flex:none' }); checks.push(cb); list.appendChild(h('div', { class: 'card row', style: 'flex-wrap:nowrap' }, cb, h('label', { for: 'bc' + i, style: 'margin:0;color:inherit;flex:1;min-height:44px;display:flex;flex-direction:column;justify-content:center' }, h('b', { text: it.name }), h('span', { class: 'muted', text: CH[it.channel] + '・版' + it.version + '・' + it.score + '点・ランク' + (it.rank || '—') })), h('button', { text: '見る', onclick: function () { state.tab[it.cid] = it.channel; go('prospect', it.cid); } }))); });
     root.appendChild(list);
     if (b.items.length) root.appendChild(h('div', { class: 'row' }, h('button', { text: 'すべて選ぶ', onclick: function () { checks.forEach(function (c) { c.checked = true; }); } }), h('button', { class: 'primary grow', text: '選んだ文面を承認', onclick: function () {
       var sel = b.items.filter(function (it, i) { return checks[i].checked; }); if (!sel.length) { toast('文面を選んでください', true); return; }
-      confirmSheet('選んだ文面を承認', [sel.length + '件の文面を承認します（合格・ゲート通過のものだけが承認されます）。送信はされません。'], '承認する', function () { act(call('adminBulkApprove', sel.map(function (x) { return { cid: x.cid, channel: x.channel }; })), function (r) { return r.approved + '件を承認しました' + (r.refused.length ? '（' + r.refused.length + '件は承認できませんでした）' : ''); }, render); }); } })));
-    var sk = b.skipped; root.appendChild(h('p', { class: 'muted', text: '対象外：不合格 ' + sk.fail + '件／未監査 ' + (sk.unaudited || 0) + '件／ゲート未通過 ' + sk.gate + '件／連絡不可 ' + sk.blocked + '件／承認済み ' + sk.done + '件' }));
+      confirmSheet('選んだ文面を承認', [sel.length + '件の文面を承認します（合格・営業対象OKのものだけが承認されます）。送信はされません。'], '承認する', function () { act(call('adminBulkApprove', sel.map(function (x) { return { cid: x.cid, channel: x.channel }; })), function (r) { return r.approved + '件を承認しました' + (r.refused.length ? '（' + r.refused.length + '件は承認できませんでした）' : ''); }, render); }); } })));
+    var sk = b.skipped; root.appendChild(h('p', { class: 'muted', text: '対象外：不合格 ' + sk.fail + '件／未監査 ' + (sk.unaudited || 0) + '件／営業対象の確認が未了 ' + sk.gate + '件／連絡不可 ' + sk.blocked + '件／承認済み ' + sk.done + '件' }));
     var gm = pr.items.filter(function (c) { return c.steps.email === 'send_in_gmail' || c.done.email; });
     root.appendChild(h('h3', { text: 'Gmailの下書き（送信は人が行います）' })); root.appendChild(gm.length ? h('ul', { class: 'plain' }, gm.map(function (c) { return h('li', null, h('b', { text: c.name }), ' ', badge(c.steps.email === 'sent' ? '送信済み' : '下書き（未送信）', c.steps.email === 'sent' ? 'ok' : 'warn')); })) : h('p', { class: 'muted', text: 'まだありません' }));
     root.appendChild(h('div', { class: 'row' }, h('button', { text: '送信を確認する（同期）', onclick: function () { act(call('adminSync'), '同期しました', render); } })));
@@ -483,7 +508,7 @@ function caseCard(k, d) {
   card.appendChild(h('div', { class: 'row between' }, h('b', { text: k.no }), badge(k.stage, k.stage === '失注' ? 'bad' : 'info')));
   card.appendChild(h('p', null, k.company + '／' + k.area)); card.appendChild(pipeline(CASE_STAGES, k.stage));
   card.appendChild(h('p', { class: 'muted', text: k.consultation })); card.appendChild(h('p', null, h('b', { text: '次の対応：' }), k.next || '—'));
-  card.appendChild(h('p', { class: 'muted', text: '見積 ' + yen(k.quote) + '／成約 ' + yen(k.amount) + (k.partnerId ? '／担当 ' + k.partnerId : '') + (k.consent ? '／顧客同意あり' : '') }));
+  card.appendChild(h('p', { class: 'muted', text: '見積 ' + yen(k.quote) + '／成約 ' + yen(k.amount) + (k.partnerId ? '／担当 ' + (k.partnerName || '（パートナー）') : '') + (k.consent ? '／顧客同意あり' : '') }));
   var row = h('div', { class: 'row' });
   var closedCase = k.stage === '失注' || k.stage === '報酬入金';
   if (k.partnerId) row.appendChild(h('button', { class: 'grow', text: '担当を変更・同意後の情報を共有（割り当てる）', disabled: closedCase, onclick: function () { assignSheet(k, d.partners); } }));
@@ -506,19 +531,31 @@ function amountSheet(title, def, fn, okMsg, withReason) {
 }
 function correctSheet(k) {
   sheet('訂正する（成約・完了した案件）', function (close) {
-    var fieldSel = h('select', { 'aria-label': '訂正する項目' }, ['見積金額', '成約金額', '成約日', '完了日', '営業段階'].map(function (x) { return h('option', { value: x, text: x }); })), v = textInput('text', '', '新しい値（金額は数字だけ／日付は yyyy-mm-dd／段階は名前）'), why = textInput('text', '', '訂正の理由（必須・履歴に残ります）');
-    return h('div', null, h('p', { class: 'muted', text: '成約・完了した案件の金額や段階は、ここからだけ直せます。変更前・変更後・あなたの名前・理由が履歴に残ります。報酬がある場合は、自動で再計算するか「要再計算」の印を付けます。' }), field('項目', fieldSel), field('新しい値', v), field('理由', why),
-      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '訂正する', onclick: function () { close(); act(call('adminCorrect', k.no, fieldSel.value, v.value.replace(/-/g, fieldSel.value.indexOf('日') >= 0 ? '/' : '-'), why.value, k.version), function (r) { return '訂正しました' + (r.fee ? '（' + r.fee + '）' : ''); }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
+    var KIND = { '見積金額': 'yen', '成約金額': 'yen', '成約日': 'date', '完了日': 'date', '営業段階': 'stage' };
+    var fieldSel = h('select', { 'aria-label': '訂正する項目' }, Object.keys(KIND).map(function (x) { return h('option', { value: x, text: x }); }));
+    var vHost = h('div'), v = null, why = textInput('text', '', '訂正の理由（必須・履歴に残ります）'), err = h('p', { class: 'status bad', role: 'alert', style: 'display:none' });
+    var draw = function () { vHost.textContent = ''; var kind = KIND[fieldSel.value]; if (kind === 'yen') { v = textInput('number', ''); v.setAttribute('inputmode', 'numeric'); } else if (kind === 'date') { v = textInput('date', ''); v.type = 'date'; v.value = dayOffset(0); } else { v = h('select', { 'aria-label': '新しい段階' }, CASE_STAGES.map(function (x) { return h('option', { value: x, text: x }); })); } vHost.appendChild(field(kind === 'yen' ? '新しい金額（円・数字だけ）' : kind === 'date' ? '新しい日付' : '新しい段階', v)); };
+    fieldSel.onchange = draw; draw();
+    var fail = function (msg) { err.textContent = msg; err.style.display = ''; };
+    return h('div', null, h('p', { class: 'muted', text: '成約・完了した案件の金額や段階は、ここからだけ直せます。変更前・変更後・あなたの名前・理由が履歴に残ります。報酬がある場合は、自動で再計算するか「要再計算」の印を付けます。' }), field('項目', fieldSel), vHost, field('理由', why), err,
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '訂正する', onclick: function () {
+        if (!why.value.trim() || why.value.trim().length < 4) { fail('訂正の理由を書いてください（4文字以上）。入力した内容は、そのまま残っています'); why.focus(); return; }
+        if (KIND[fieldSel.value] !== 'stage' && !String(v.value).trim()) { fail('新しい値を入れてください'); v.focus(); return; }
+        var val = KIND[fieldSel.value] === 'date' ? sl(v.value) : v.value;
+        call('adminCorrect', k.no, fieldSel.value, val, why.value, k.version).then(function (r) { if (r && r.ok === false) { fail(r.message || '訂正できませんでした'); return; } close(); toast('訂正しました' + (r.fee ? '（' + r.fee + '）' : '')); render(); }).catch(function (e) { fail(errText(e)); });
+      } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
   });
 }
 function assignSheet(k, partners) {
   sheet('施工パートナーに割り当てる', function (close) {
-    var s = h('select', { 'aria-label': '協力会社' }); partners.forEach(function (p) { s.appendChild(h('option', { value: p.id, text: p.name + '（' + (p.status || '状態なし') + (p.ok ? '' : '・割り当て不可') + '）', disabled: !p.ok })); });
+    var s = h('select', { 'aria-label': '協力会社' }); partners.forEach(function (p) { s.appendChild(h('option', { value: p.id, text: p.name + '（' + (p.statusLabel || '状態なし') + (p.ok ? '' : '・割り当て不可') + '）', disabled: !p.ok })); });
     var dl = textInput('date', ''); dl.type = 'date'; dl.value = dayOffset(5);
     var sv = h('select', { 'aria-label': '現地調査' }, h('option', { value: '要', text: '現地調査は必要' }), h('option', { value: '不要', text: '現地調査は不要' }));
+    var work = textArea(k.work || '', 3); work.setAttribute('aria-label', '工事内容'); work.placeholder = '例：外壁の塗装と屋根の雨漏りの点検（建物の種類・場所・時期）';
+    var err = h('p', { class: 'status bad', role: 'alert', style: 'display:none' });
     var memo = textInput('text', '', '管理者メモ（任意・個人情報は書かない）');
-    return h('div', null, h('p', { class: 'muted', text: '案件は、会社名・連絡先を伏せた形で、その協力会社のパートナー用シートに書かれます。' + (k.consent ? '顧客の同意があるため、写真フォルダのリンクも書かれます。' : '顧客の同意がまだのため、写真フォルダのリンクは書かれません。') }), h('p', { class: 'status warn', text: '写真は、顧客の同意後に、Driveのフォルダの共有設定で、担当パートナーのGoogleアカウントだけを指定して共有してください（「リンクを知っている全員」には絶対にしない）。このシステムはDriveの共有設定を変えません。' }), field('協力会社', s), field('回答期限', dl), field('現地調査', sv), field('メモ', memo),
-      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '割り当てる', onclick: function () { close(); act(call('adminAssign', k.no, s.value, sl(dl.value), sv.value, memo.value, k.version), function (r) { return r.reassigned ? '割り当てを更新しました' : '割り当てました'; }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
+    return h('div', null, h('p', { class: 'muted', text: '案件は、会社名・連絡先を伏せた形で、その協力会社のパートナー用シートに書かれます。' + (k.consent ? '顧客の同意があるため、写真フォルダのリンクも書かれます。' : '顧客の同意がまだのため、写真フォルダのリンクは書かれません。') }), h('p', { class: 'status warn', text: '写真は、顧客の同意後に、Driveのフォルダの共有設定で、担当パートナーのGoogleアカウントだけを指定して共有してください（「リンクを知っている全員」には絶対にしない）。このシステムはDriveの共有設定を変えません。' }), field('協力会社', s), field('工事内容（必須・パートナーが対応できるかを判断する材料です）', work), err, field('回答期限', dl), field('現地調査', sv), field('管理者メモ（任意）', memo),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '割り当てる', onclick: function () { if (!work.value.trim()) { err.textContent = '工事内容を入れてください（空のままでは割り当てられません）'; err.style.display = ''; work.focus(); return; } close(); act(call('adminAssign', k.no, s.value, sl(dl.value), sv.value, memo.value, k.version, work.value), function (r) { return r.reassigned ? '割り当てを更新しました' : '割り当てました'; }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
   });
 }
 SCREENS.cases = function () {
@@ -555,9 +592,9 @@ SCREENS.partner = function () {
     p.items.forEach(function (c) {
       var L = c.latest, lines = [];
       if (L['対応可否']) lines.push('回答：' + L['対応可否'].value + (L['対応可否'].memo ? '（' + L['対応可否'].memo + '）' : ''));
-      if (L['現地確認日']) lines.push('現調日：' + L['現地確認日'].date); if (L['見積']) lines.push('見積：' + yen(L['見積'].amount)); if (L['施工日程']) lines.push('工程：' + L['施工日程'].value);
+      if (L['現地確認日']) lines.push('現調日：' + L['現地確認日'].date); if (L['見積']) lines.push('パートナー提示額（候補）：' + yen(L['見積'].amount) + '（台帳の見積には入っていません）'); if (L['施工日程']) lines.push('工程：' + L['施工日程'].value);
       if (L['進捗']) lines.push('進捗：' + L['進捗'].value); if (L['完了']) lines.push('完了報告' + (L['完了'].photo ? '（写真あり）' : '')); if (L['報告']) lines.push('報告：' + L['報告'].value + '／' + L['報告'].memo);
-      root.appendChild(h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: c.caseNo }), badge(c.state, 'info')), h('p', { class: 'muted', text: '割当 ' + c.assignedAt + '／回答期限 ' + (c.deadline || '—') + (c.unimported ? '／未取込 ' + c.unimported + '件' : '') }), lines.length ? h('ul', { class: 'plain' }, lines.map(function (l) { return h('li', { text: l }); })) : h('p', { class: 'muted', text: 'まだ回答はありません' }), c.errors.length ? h('p', { class: 'status bad', text: c.errors.join('／') }) : null));
+      root.appendChild(h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: c.caseNo }), badge(c.state, 'info')), h('p', { class: 'muted', text: '割当 ' + c.assignedAt + '／回答期限 ' + (c.deadline || '—') + (c.unimported ? '／未取込 ' + c.unimported + '件' : '') }), lines.length ? h('ul', { class: 'plain' }, lines.map(function (l) { return h('li', { text: l }); })) : h('p', { class: 'muted', text: 'まだ回答はありません' }), c.errors.length ? h('p', { class: 'status bad', text: c.errors.join('／') }) : null, (L['見積'] && /^取込済/.test(L['見積'].state) && L['見積'].amount ? h('button', { class: 'primary block', text: 'この金額を見積にする（確認して記録）', onclick: function () { amountSheet('見積として記録（パートナー提示額を確認）', L['見積'].amount, function (v, dt) { return call('adminQuote', c.caseNo, v, dt); }, '見積を記録しました'); } }) : null)));
     });
     return root;
   });
@@ -566,12 +603,13 @@ SCREENS.fees = function () {
   return call('adminFees').then(function (d) {
     var root = h('div', null, h('h2', { text: '売上・報酬' }), h('p', { class: 'muted hint', text: '上から順に：「報酬を作る」→「請求済にする」→「入金を記録」を押します。' }));
     if (!d.feeRateSet) root.appendChild(h('div', { class: 'status warn', role: 'alert' }, h('div', null, h('b', { text: d.feeRateNote }), h('div', { text: '報酬率が決まるまで、報酬は作れません。' }), h('button', { text: '初期設定へ', onclick: function () { go('setup'); } }))));
-    else root.appendChild(h('p', { class: 'muted', text: '報酬率 ' + d.rate + (DEMO ? '（デモ用の仮の値）' : '') }));
+    else root.appendChild(h('p', { class: 'muted', text: '報酬率 ' + d.rate + (DEMO ? '（デモ用の架空の値）' : '') }));
     root.appendChild(h('div', { class: 'nums' }, ['未請求', '請求済', '入金済', '差異あり'].map(function (k) { return h('div', { class: 'num' }, h('b', { text: d.counts[k] || 0 }), k + '（' + yen(d.amounts[k] || 0) + '）'); })));
     if (d.ready.length) { root.appendChild(h('h3', { text: '報酬を作れる案件' })); d.ready.forEach(function (k) { root.appendChild(h('div', { class: 'card row between' }, h('span', { text: k.no + '／成約 ' + yen(k.amount) }), h('button', { class: 'primary', text: '報酬を作る', disabled: !d.feeRateSet, onclick: function () { act(call('adminFeeCreate', k.no, ''), function (r) { return '報酬を作りました（税込 ' + yen(r.total) + '）'; }, render); } }))); }); }
     root.appendChild(h('h3', { text: '報酬の一覧' })); if (!d.items.length) root.appendChild(h('p', { class: 'muted', text: 'まだありません' }));
     d.items.forEach(function (f) {
-      var card = h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: f.id + '／案件 ' + f.caseNo }), badge(f.state, f.state === '入金済' ? 'ok' : f.state === '差異あり' ? 'bad' : f.state === '取消' ? 'mute' : 'warn'), f.recalc ? badge('要再計算', 'bad') : null), h('p', null, '成約 ' + yen(f.amount) + '／報酬 ' + yen(f.fee) + '＋税 ' + yen(f.tax) + '＝', h('b', { text: yen(f.total) })), f.invoiceDate ? h('p', { class: 'muted', text: '請求 ' + f.invoiceDate + '／入金予定 ' + (f.dueDate || '—') }) : null, f.paid !== null ? h('p', { class: 'muted', text: '入金 ' + f.paidDate + ' ' + yen(f.paid) + '（差異 ' + yen(f.diff) + '）' }) : null);
+      var card = h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: f.id + '／案件 ' + f.caseNo }), badge(f.state, f.state === '入金済' ? 'ok' : f.state === '差異あり' ? 'bad' : f.state === '取消' ? 'mute' : 'warn'), f.recalc ? badge('要再計算', 'bad') : null), h('p', null, '成約 ' + yen(f.amount) + '／報酬 ' + yen(f.fee) + '＋税 ' + yen(f.tax) + '＝', h('b', { text: yen(f.total) })), f.invoiceDate ? h('p', { class: 'muted', text: '請求 ' + f.invoiceDate + '／入金予定 ' + (f.dueDate || '—') }) : null, f.paid !== null ? h('p', { class: 'muted', text: '入金 ' + f.paidDate + ' ' + yen(f.paid) + '（差異 ' + yen(f.diff) + '）' }) : null,
+        f.recalc ? h('div', { class: 'status warn', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: '成約金額が訂正されました。この報酬は、まだ古い金額のままです。' }), h('div', { text: '成約 ' + yen(f.amount) + ' → ' + (f.newAmount === null || f.newAmount === undefined ? '（確認できません）' : yen(f.newAmount)) + (f.newTotal ? '／報酬（税込）は ' + yen(f.total) + ' → ' + yen(f.newTotal) + ' になります' : '') + '。' }), h('div', { class: 'muted', text: f.paid !== null ? '入金済みの報酬は、「差額の調整を記録」を押すと、新しい金額に直り、入金額との差が「差異」として残ります（差額の請求・返金は、人が判断して行います）。' : '「差額の調整を記録」を押すと、新しい金額に直ります。' }), h('button', { class: 'primary block', style: 'margin-top:8px', text: '差額の調整を記録', onclick: function () { sheet('差額の調整を記録', function (close) { var why = textInput('text', '', '理由（必須・履歴に残ります）'), er = h('p', { class: 'status bad', role: 'alert', style: 'display:none' }); return h('div', null, h('p', { text: f.id + '：報酬（税込）を ' + yen(f.total) + ' → ' + (f.newTotal ? yen(f.newTotal) : '新しい金額') + ' に直します。' }), field('理由', why), er, h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '記録する', onclick: function () { if (why.value.trim().length < 4) { er.textContent = '理由を書いてください（4文字以上）'; er.style.display = ''; return; } call('adminFeeAdjust', f.id, why.value).then(function (r) { if (r && r.ok === false) { er.textContent = r.message; er.style.display = ''; return; } close(); toast('差額の調整を記録しました' + (r.diff ? '（入金額との差異 ' + yen(r.diff) + '）' : '')); render(); }).catch(function (e) { er.textContent = errText(e); er.style.display = ''; }); } }), h('button', { class: 'grow', text: 'やめる', onclick: close }))); }); } }))) : null);
       var row = h('div', { class: 'row' });
       if (f.state === '未請求') row.appendChild(h('button', { class: 'primary grow', text: '請求済にする', onclick: function () { sheet('請求済にする', function (close) { var a = textInput('date', ''), b = textInput('date', ''); a.type = 'date'; b.type = 'date'; a.value = dayOffset(0); b.value = dayOffset(30); return h('div', null, field('請求日', a), field('入金予定日', b), h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '記録', onclick: function () { close(); act(call('adminFeeInvoice', f.id, sl(a.value), sl(b.value)), '請求済にしました', render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close }))); }); } }));
       if (f.state === '請求済' || f.state === '差異あり') row.appendChild(h('button', { class: 'primary grow', text: '入金を記録', onclick: function () { amountSheet('入金を記録（入金額・円）', f.total, function (v, dt) { return call('adminFeePay', f.id, dt, v); }, '入金を記録しました'); } }));
@@ -599,12 +637,12 @@ SCREENS.setup = function () {
   return call('adminSetupState').then(function (d) {
     var root = h('div', null, h('h2', { text: '初期設定・未確定事項' }), h('p', { class: 'muted hint', text: '質問に答えるだけで設定できます。秘密の値（合言葉・APIキー）は、保存したあと画面に表示しません。' }));
     var left = d.blockers.length;
-    root.appendChild(h('div', { class: 'status ' + (left ? 'warn' : 'ok') }, h('div', null, h('div', { class: 'big', text: left ? 'あと ' + left + ' 件' : '未確定事項はありません' }), left ? h('ul', { class: 'plain' }, d.blockers.map(function (b) { return h('li', null, h('b', { text: b.label }), h('div', { class: 'muted', text: b.detail })); })) : null)));
+    root.appendChild(h('div', { class: 'status ' + (left ? 'warn' : 'ok') }, h('div', null, h('div', { class: 'big', text: left ? 'あと ' + left + ' 件' : '未確定事項はありません' }), left ? h('ul', { class: 'plain' }, d.blockers.map(function (b) { return h('li', null, h('b', { text: b.label }), h('div', { class: 'muted', text: b.detail }), b.tech ? h('details', null, h('summary', { text: '技術者向け' }), h('p', { class: 'muted', text: b.tech })) : null); })) : null)));
     root.appendChild(h('div', { class: 'card' }, h('b', { text: 'ログイン中のアカウント' }), h('p', { text: d.identityCheck.email }), h('p', { class: 'muted', text: d.identityCheck.note })));
     var NEED = { required: ['必須', 'bad'], later: ['確定後に入力', 'warn'], optional: ['任意', 'mute'] };
     d.items.forEach(function (it) {
       var box = h('details', { class: 'card' }, h('summary', null, h('span', { class: 'grow', text: it.label }), badge(it.set ? '設定済み' : NEED[it.need][0], it.set ? 'ok' : NEED[it.need][1])));
-      box.appendChild(h('p', { class: 'muted', text: it.why })); if (it.shown) box.appendChild(h('p', null, h('b', { text: '現在：' }), it.shown));
+      box.appendChild(h('p', { class: 'muted', text: it.why })); if (it.shown) box.appendChild(h('p', null, h('b', { text: '現在：' }), it.shown)); if (it.tech) box.appendChild(h('details', null, h('summary', { text: '技術者向け' }), h('p', { class: 'muted', text: it.tech })));
       var save = function (key, val, msg) { act(call('adminSaveSetting', key, val), msg || '保存しました', render); };
       if (it.key === 'SENDER_BLOCK') { var a = textInput('text', '', '社名'), b = textInput('text', '', '運営者の名前'), c = textInput('text', '', '連絡先（メールまたは電話）'); box.appendChild(field('社名', a)); box.appendChild(field('運営者', b)); box.appendChild(field('連絡先', c)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '署名を保存', onclick: function () { act(call('adminSaveSender', a.value, b.value, c.value), '保存しました', render); } })); }
       else if (it.key === 'NOTIFY_EMAIL') { var e = textInput('email', ''); box.appendChild(field('通知先メール（複数はカンマ区切り）', e)); box.appendChild(h('div', { class: 'row', style: 'margin-top:8px' }, h('button', { class: 'primary grow', text: '保存', onclick: function () { save('NOTIFY_EMAIL', e.value); } }), h('button', { class: 'grow', text: 'テスト通知（自分宛て）', onclick: function () { act(call('adminTestNotify'), '送りました'); } }))); }
@@ -616,12 +654,22 @@ SCREENS.setup = function () {
       else if (it.key === 'FEE_RATE') { var r = textInput('text', '', '例：0.10'), t = textInput('text', '0.10'), s = h('select', { 'aria-label': '端数' }, h('option', { value: 'floor', text: '端数は切り捨て' }), h('option', { value: 'round', text: '端数は四捨五入' })); box.appendChild(field('報酬率（確定してから。0〜1の小数）', r)); box.appendChild(field('消費税率', t)); box.appendChild(s); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '確認して保存', onclick: function () { confirmSheet('報酬率の確認', ['報酬率は ' + r.value + '、消費税は ' + t.value + '、' + (s.value === 'floor' ? '切り捨て' : '四捨五入') + ' で計算します。'], '保存する', function () { act(call('adminSaveFee', r.value, t.value, s.value), '保存しました', render); }); } })); box.appendChild(h('p', { class: 'muted', text: 'まだ決まっていなければ、何も入れないでください（未確定のままにします）。' })); }
       else if (it.key === 'OUTREACH_APPROVERS') { var o = textInput('text', ''); box.appendChild(field('追加の承認者（カンマ区切り。ログイン中の人は自動で承認者になります）', o)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '保存', onclick: function () { save('OUTREACH_APPROVERS', o.value); } })); }
       else if (it.key === 'OUTREACH_DAILY_CAP') { var cap = textInput('number', d.defaults.daily), dd = textInput('number', d.defaults.dedupe); box.appendChild(field('1日の下書き上限（件）', cap)); box.appendChild(field('同じ会社に重ねて作らない日数', dd)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '保存', onclick: function () { act(call('adminSaveSetting', 'OUTREACH_DAILY_CAP', cap.value).then(function (x) { return x && x.ok === false ? x : call('adminSaveSetting', 'OUTREACH_DEDUPE_DAYS', dd.value); }), '保存しました', render); } })); }
-      else if (it.key === 'PARTNER_SHEETS') { var ps = textArea('', 3); ps.placeholder = '{"partner@example.com":"スプレッドシートのID"}'; box.appendChild(field('協力会社のメールと、そのパートナー用シートのID（JSON）', ps)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '保存', onclick: function () { save('PARTNER_SHEETS', ps.value); } })); box.appendChild(h('p', { class: 'muted', text: '実行＝アクセスしたユーザーでは、パートナーはシートの「編集者」になる必要があります。協力会社ごとに1つのシートにしてください。' })); }
+      else if (it.key === 'PARTNER_SHEETS') {
+        var regList = d.partnerSheets || [];
+        box.appendChild(h('h3', { text: '登録済みのパートナー' }));
+        box.appendChild(regList.length ? h('ul', { class: 'plain' }, regList.map(function (x) { return h('li', null, h('b', { text: x.name || '（名前なし）' }), ' ' + x.email, h('span', { class: 'muted', text: '　シート …' + x.idTail }), ' ', h('button', { text: '外す', onclick: function () { confirmSheet('登録を外す', [(x.name || x.email) + ' のパートナー用シートの登録を外します（シート自体は消えません）。'], '外す', function () { act(call('adminRemovePartnerSheet', x.email), '外しました', render); }, true); } })); })) : h('p', { class: 'muted', text: 'まだ登録がありません' }));
+        var pn = textInput('text', '', '例：架空施工サービス'), pm = textInput('email', '', 'partner@example.com'), pu = textInput('url', '', 'スプレッドシートのURL（またはID）');
+        box.appendChild(h('h3', { text: 'パートナーを追加する' }));
+        box.appendChild(field('パートナー名', pn)); box.appendChild(field('メールアドレス（パートナーのGoogleアカウント）', pm)); box.appendChild(field('パートナー用シートのURL（またはID）', pu));
+        box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '追加する', onclick: function () { act(call('adminAddPartnerSheet', pn.value, pm.value, pu.value), '登録しました', render); } }));
+        box.appendChild(h('p', { class: 'muted', text: 'パートナーは、そのシートの「編集者」になる必要があります。協力会社ごとに1つのシートにしてください。' })); }
       else if (it.key === 'ANTHROPIC_API_KEY') {
         var u0 = state.ai || {};
         box.appendChild(h('p', null, h('b', { text: '定時自動実行：無効（公式な確認待ち）' }), h('span', { class: 'muted', text: '　（切り替えはありません）' })));
         var md = h('select', { 'aria-label': 'AI実行方式' }, h('option', { value: 'manual', text: '手動編集方式（既定）' }), h('option', { value: 'pc_claude_code', text: 'PC・Claude Code方式（修正依頼キュー）' }), h('option', { value: 'cloud_api', text: 'クラウドAI方式：未設定（APIキー未登録）。' + '実接続未確認（模擬テストのみ）', disabled: !u0.keySet }));
         md.value = u0.mode || 'manual'; box.appendChild(field('AI実行方式', md));
+        var MD = { manual: '手動編集方式（既定）：文面は自分で直します。AIは使いません。直した文面を監査する手段はないため、直す前に合格していた版に戻すことができます。', pc_claude_code: 'PC・Claude Code方式：修正と監査を「依頼」として登録し、自分のパソコンのClaude Codeが処理します。この画面の費用はかかりません。処理された結果は取り込むだけで、承認は自分で行います。', cloud_api: 'クラウドAI方式：この画面からAIが修正・監査します。現在は使えません（APIキー未登録）。実接続未確認（模擬テストのみ）。' };
+        var mdNote = h('p', { class: 'muted', text: MD[md.value] || '' }); md.onchange = function () { mdNote.textContent = MD[md.value] || ''; }; box.appendChild(mdNote);
         box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '方式を保存', onclick: function () { save('AI_EXEC_MODE', md.value); } }));
         box.appendChild(h('h3', { text: 'クラウドAI方式（実接続未確認（模擬テストのみ））' }));
         var k = textInput('password', '', 'sk-ant-…'); box.appendChild(field('APIキー（書き込み専用。保存すると二度と表示されません）', k));
