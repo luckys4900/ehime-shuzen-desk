@@ -37,7 +37,7 @@ def run(dd, env=None, fetcher=None, client=None, llm=None, opener=None):
         client = client or monitor.Client.from_env(env)
         producing = {}
         monitor_ok = True
-        # 0 partner capability ledger (ザキさん) -> capability.json, so ledger changes flow into the gates
+        # 0 partner capability ledger (施工パートナー) -> capability.json, so ledger changes flow into the gates
         r = push.pull_capability(dd, env, opener)
         _rec(state, 'capability_sync', r['status'], r.get('detail', ''))
         # 1-3 changedetection.io

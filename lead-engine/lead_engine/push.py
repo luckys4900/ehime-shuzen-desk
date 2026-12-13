@@ -1,8 +1,10 @@
 """push: send the queue rows + the run status to the Google Apps Script web app (`lead_import`), and pull the partner capability.
 
 No CSV copy-paste. The token is read from the environment ONLY (LEAD_IMPORT_TOKEN; never from a file in the repository).
-GAS_WEBAPP_URL is the web-app URL. Failure is not zero: when an upstream step failed, a 'failed' run is sent WITH NO ROWS
-(the sheet shows 失敗 in red); a run that succeeded with nothing new is sent as ok with 0 rows (shown as 0件 in green).
+GAS_WEBAPP_URL is the web-app URL. Failure is not zero: when the pipeline could not run (nothing was produced), a 'failed' run is sent
+WITH NO ROWS (the sheet shows 失敗 in red). When the pipeline ran but ONE OR MORE sources failed, the run is 'partial': the rows produced by the
+sources that worked ARE pushed and the failed steps are listed in the run status (the sheet shows 一部失敗 in yellow). A run that succeeded
+with nothing new is sent as ok with 0 rows (shown as 0件 in green).
 Re-sending the same run_id is harmless (the sheet ignores a run_id it has already imported)."""
 import csv
 import io
@@ -70,9 +72,13 @@ def run_status(state):
             norm = 'zero'
         steps[name] = dict(status=norm, detail=str(s.get('detail', ''))[:200], count=s.get('count'))
     pipe = steps.get('pipeline', {})
-    failed = any(v['status'] == 'error' for v in steps.values()) or pipe.get('status') in (None, 'skipped', 'error')
+    # failed: the pipeline did not run / did not succeed -> nothing trustworthy was produced.
+    # partial: the pipeline ran, but some other step (a source, capability sync, ...) failed -> push what the working sources produced.
+    failed = pipe.get('status') in (None, 'skipped', 'error')
+    broken = sorted(n for n, v in steps.items() if v['status'] == 'error' and n != 'push')
+    status = 'failed' if failed else 'partial' if broken else 'ok'
     return dict(run_id=state.get('run_id', ''), started=state.get('started', ''), finished=state.get('finished', '') or now_iso(),
-                status='failed' if failed else 'ok', steps=steps, counts=dict(queued=(pipe.get('count') or 0)))
+                status=status, steps=steps, failed_steps=broken, counts=dict(queued=(pipe.get('count') or 0)))
 
 
 def _csv_text(rows):
@@ -123,7 +129,8 @@ def push(dd, state, env=None, opener=None):
         return dict(status='source_error', detail=str(e), sent=0)
     if not res.get('ok'):
         return dict(status='source_error', detail='rejected: ' + str(res.get('error', 'unknown')), sent=0)
-    if sent_hashes:
+    rejected = res.get('rejected') or 0
+    if sent_hashes and not rejected:                                    # the sheet refused some rows: do not mark this batch as delivered (re-send next night)
         pst = read_json(os.path.join(dd, 'state', 'push-state.json'), {})
         pst.update(sent_hashes)
         write_json(os.path.join(dd, 'state', 'push-state.json'), pst)

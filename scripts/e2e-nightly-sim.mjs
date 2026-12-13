@@ -1,7 +1,7 @@
 // 夜間バッチの通し試験（ローカルで完結。実在のサイト・Google・Gmail には一切つながない）。
 //  lead-engine（Python）を本当に動かし、ローカルの「架空の情報源」から発見 → pipeline → propose → push し、
 //  push 先は Code.gs（模擬の Google 環境の上）をそのまま動かす HTTP スタブ。シートの結果・TODAY_ACTIONS・営業画面のデータまで確かめる。
-//   1 発見 2 pipeline 3 propose 4 push 5 取込 6 TODAY／サイドバー 7 期限が変わった2回目（更新＋承認の無効化） 8 失敗した夜（失敗 ≠ 0件） 9 何も新しくない夜（0件）
+//   1 発見 2 pipeline 3 propose 4 push 5 取込 6 TODAY／サイドバー 7 期限が変わった2回目（更新＋承認の無効化） 8 失敗した夜（失敗 ≠ 0件） 9 何も新しくない夜（0件） 10 一部の情報源だけ失敗（一部失敗）
 // 使い方：node scripts/e2e-nightly-sim.mjs   （python3 が必要。各ステップの PASS/FAIL を表示。失敗があれば終了コード 1）
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -20,7 +20,7 @@ const dd = mkdtempSync(join(tmpdir(), 'nightly-sim-'));
 const E = makeEnv(); const { env, props } = E;
 env.setupSales();
 Object.assign(props, { LEAD_IMPORT_TOKEN: TOKEN, LEAD_IMPORT_RATE_PER_10MIN: '100', OUTREACH_APPROVER_NAME: '架空 太郎' });
-env.updateCapability_('資格・許可', '資格・許可', { 状態: '確認済み', 根拠: 'ザキさん（架空）', 内容: '建設業許可' }, 'ザキ');
+env.updateCapability_('資格・許可', '資格・許可', { 状態: '確認済み', 根拠: '施工パートナー（架空）', 内容: '建設業許可' }, '施工パートナー');
 const gas = http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => { b += c; });
   req.on('end', () => { const out = E.post(JSON.parse(b)); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(out)); });
@@ -31,7 +31,8 @@ let page = null, status = 200;
 const pageHtml = (deadline) => `<html><body><ul><li><a href="/notice/1.html">壁面の原状回復工事 見積合わせ公告</a> 株式会社テスト管理 松山市 掲載日 令和8年12月1日 提出期限 ${deadline}まで 建設業許可が必要 お問い合わせはフォームから</li></ul></body></html>`;
 const site = http.createServer((req, res) => {
   if (req.url.startsWith('/robots.txt')) { res.setHeader('Content-Type', 'text/plain'); return res.end('User-agent: *\nAllow: /\n'); }
-  res.statusCode = status; res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(status === 200 ? page : 'error');
+  const broken = req.url.startsWith('/seed2.html');                                     // 2つ目の情報源は、いつも壊れている（一部失敗の試験用）
+  res.statusCode = broken ? 500 : status; res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end(!broken && status === 200 ? page : 'error');
 });
 const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)));
 const gasPort = await listen(gas), sitePort = await listen(site);
@@ -133,6 +134,16 @@ await step('9. 成功して新しいものが無い夜：「0件」（緑）。�
   const again = E.post({ action: 'lead_import', token: TOKEN, csv: '', run: { run_id: r.state.run_id, status: 'ok', started: 'x', finished: 'y', steps: {} } });
   assert.equal(again.run, 'duplicate'); assert.equal(E.rows['夜間処理'].length, 4);
   assert.ok(!J(env.blockers_()).some((b) => b.key === 'night_run'));
+});
+await step('10. 一部の情報源だけ失敗した夜：動いた情報源の行は取り込み、画面は「一部失敗」（黄色）。失敗した情報源は run に残る', async () => {
+  const reg = readFileSync(join(dd, 'SOURCE_REGISTRY.csv'), 'utf8').trimEnd().split('\n'), seeds = readFileSync(join(dd, 'discovery-seeds.csv'), 'utf8').trimEnd().split('\n');
+  const row2 = reg[1].replace('SRC-SIM', 'SRC-BAD').replace('seed.html', 'seed2.html').replace('架空の情報源', '壊れた架空の情報源');
+  writeFileSync(join(dd, 'SOURCE_REGISTRY.csv'), reg.concat(row2).join('\n') + '\n', 'utf8'); writeFileSync(join(dd, 'discovery-seeds.csv'), seeds.concat(`http://127.0.0.1:${sitePort}/seed2.html,SRC-BAD`).join('\n') + '\n', 'utf8');
+  page = pageHtml('令和20年2月5日');
+  const r = await nightly(); assert.equal(steps(r.state).discover, 'source_error'); assert.equal(steps(r.state).pipeline, 'ok');
+  const run = lastRun(); assert.deepEqual([run.verdict, run.status], ['partial', 'partial']); assert.ok(run.text.includes('一部失敗')); assert.equal(run.updated, 1);          // 動いた情報源の更新は届いている
+  assert.equal(leadRow().deadline, '2038-02-05'); assert.ok(J(env.blockers_()).some((b) => b.key === 'night_run' && b.label.includes('一部失敗')));
+  assert.equal(E.rows['夜間処理'].length, 5);
 });
 
 gas.close(); site.close(); rmSync(dd, { recursive: true, force: true });

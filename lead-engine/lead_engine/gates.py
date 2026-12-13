@@ -44,6 +44,8 @@ def evaluate(item, cls, cap, ctx):
         res.append(('area', PASS if st == 'pass' else PENDING, note))
     # 5 trade
     st, note = cap.match_trades(cls.get('trades', []))
+    if cls.get('trades_source') == 'llm':
+        st, note = 'pending', '工種はLLM補完（要確認）：' + '・'.join(cls.get('trades', []))        # the LLM never turns a gate to pass
     res.append(('trade', PASS if st == 'pass' else PENDING, note))
     # 6 qualifications
     qtext = nfkc(item.get('qualifications_text') or text)

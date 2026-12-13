@@ -78,7 +78,7 @@ def next_action(cls, status, res):
         return '営業文面案を確認し、承認・電話・保留のいずれかを判断する'
     if status == PENDING:
         keys = [g for g, s, _ in res if s == PENDING]
-        label = {'status': '募集状況', 'trade': '工種（ザキさんへ）', 'area': 'エリア', 'route': '公式窓口', 'sales_route': '営業の連絡窓口（チャネルと根拠）', 'qualification': '応募資格'}
+        label = {'status': '募集状況', 'trade': '工種（施工パートナーへ）', 'area': 'エリア', 'route': '公式窓口', 'sales_route': '営業の連絡窓口（チャネルと根拠）', 'qualification': '応募資格'}
         return '確認する項目：' + '・'.join(label.get(k, k) for k in keys)
     return '対応しない（' + '・'.join(n for _, s, n in res if s == FAIL) + '）'
 

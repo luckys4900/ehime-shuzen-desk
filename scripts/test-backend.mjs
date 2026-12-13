@@ -84,6 +84,7 @@ export function makeEnv(opts = {}) {
     GmailApp: {
       createDraft: (to, subject, body) => { const th = { id: 'th' + (++gm.seq), messages: [] }; gm.threads[th.id] = th; return newDraft(th, { from: gm.own, to, subject, body }); },
       getDraft: (id) => { if (!gm.drafts[id]) throw new Error('Invalid draft id'); return mkDraft(gm.drafts[id]); },
+      getDrafts: () => { if (gm.draftsFail) throw new Error('Service unavailable'); return Object.values(gm.drafts).map(mkDraft); },
       getThreadById: (id) => (gm.threads[id] ? mkThread(gm.threads[id]) : null),
       getUserLabelByName: () => null,
       sendEmail: () => forbid('GmailApp.sendEmail'),
@@ -1115,11 +1116,26 @@ t('lead_import (doPost): disabled when unset or weak; auth failure; no data in r
   assert.equal(post({ action: 'lead_import', token: LEAD_TOKEN, csv: tcsv }).refused_test, 1);
   props.E2E_TOKEN = 'e2e-token-0123456789';
   assert.equal(post({ action: 'lead_import', token: LEAD_TOKEN, csv: tcsv, test: true, e2e_token: 'e2e-token-0123456789' }).added, 1);
-  // 専用のレート制限（案件フォームの枠とは別）：上限（既定6回/10分）を超えると rate
+  // 専用のレート制限（案件フォームの枠とは別）：数えるのは「正しいトークンの呼び出し」だけ。上限（既定6回/10分）を超えると rate
   const f = fresh(); f.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
-  const results = []; for (let i = 0; i < 8; i++) results.push(f.post({ action: 'lead_import', token: 'wrong' }).error);
-  assert.deepEqual(results.slice(0, 6), Array(6).fill('unauthorized')); assert.deepEqual(results.slice(6), ['rate', 'rate']);
+  const results = []; for (let i = 0; i < 8; i++) { const r = f.post({ action: 'lead_import', token: LEAD_TOKEN, csv: '' }); results.push(r.ok ? 'ok' : r.error); }
+  assert.deepEqual(results.slice(0, 6), Array(6).fill('ok')); assert.deepEqual(results.slice(6), ['rate', 'rate']);
   assert.equal(f.post({ ...base, photos: [] }).ok, true);                                             // 案件フォームは影響を受けない
+});
+t('M-06 lead_import / capability_export: the token is checked BEFORE the rate limit; bad tokens use their own small counter and never block a valid caller', () => {
+  const f = fresh(); f.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
+  const bad = []; for (let i = 0; i < 6; i++) bad.push(f.post({ action: 'lead_import', token: 'wrong', csv: '' }).error);
+  assert.deepEqual(bad, Array(6).fill('unauthorized'));
+  assert.equal(f.post({ action: 'lead_import', token: LEAD_TOKEN, csv: 'item_id\n' }).ok, true);              // 6回の不正な呼び出しのあとでも、正しい呼び出しは通る
+  assert.equal(f.post({ action: 'capability_export', token: LEAD_TOKEN }).ok, true);
+  for (let i = 0; i < 60; i++) f.post({ action: i % 2 ? 'lead_import' : 'capability_export', token: 'wrong' + i });   // 大量の不正な呼び出し（小さな枠を超える）
+  assert.equal(f.post({ action: 'capability_export', token: LEAD_TOKEN }).ok, true);
+  assert.equal(f.post({ action: 'lead_import', token: LEAD_TOKEN, csv: 'item_id\n' }).ok, true);
+  assert.equal(f.post({ action: 'lead_import', token: 'wrong', csv: '' }).error, 'unauthorized');            // 不正な側は枠が埋まっても unauthorized のまま（機能の有無も漏らさない）
+  assert.ok(f.mails.filter((m) => /不正なトークン/.test(m.subject)).length <= 1);                              // 枠が埋まった通知は、同じ枠につき1回まで
+  assert.ok(Object.keys(f.cache).some((k) => k.startsWith('RL_lead_bad_')) && Object.keys(f.cache).filter((k) => k.startsWith('RL_lead_') && !k.startsWith('RL_lead_bad_')).length >= 1);
+  const src = readFileSync(new URL('../backend/google-apps-script/Code.gs', import.meta.url), 'utf8'); const g = src.slice(src.indexOf('function leadGate_('), src.indexOf('function cleanRun_('));
+  assert.ok(g.indexOf('tokenEquals_(') > 0 && g.indexOf('tokenEquals_(') < g.indexOf("rateCheck_(now, 'lead', '')"));   // 認証が先
 });
 
 t('TODAY_ACTIONS: zero case shows 「該当なし（0件）」 in every section and invents no rows', () => {
@@ -1127,7 +1143,7 @@ t('TODAY_ACTIONS: zero case shows 「該当なし（0件）」 in every section 
   const r = J(env.buildTodayActions());
   assert.equal(r.ok, true);
   const g = grid(grids['TODAY_ACTIONS']); const txt = gridText(grids['TODAY_ACTIONS']);
-  for (const sec of ['今日営業するべき上位5件', '現在募集中の案件（S1）', '新たに発見した協力業者募集（S2）', '新規営業候補', '資格申請の受付（案件ではない・施工側への準備連絡）', 'ザキさんへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち', '営業連絡の承認待ち', '新着返信', '商談希望', '施工側への引き継ぎ待ち', '見積・報酬請求・入金待ち', 'Gmail下書きの削除待ち（拒否した法人・人が Gmail で削除）']) assert.ok(txt.includes(sec + '（0件）'), sec);
+  for (const sec of ['今日営業するべき上位5件', '現在募集中の案件（S1）', '新たに発見した協力業者募集（S2）', '新規営業候補', '資格申請の受付（案件ではない・施工側への準備連絡）', '施工パートナーへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち', '営業連絡の承認待ち', '新着返信', '商談希望', '施工側への引き継ぎ待ち', '見積・報酬請求・入金待ち', 'Gmail下書きの削除待ち（拒否した法人・人が Gmail で削除）']) assert.ok(txt.includes(sec + '（0件）'), sec);
   assert.equal(g.filter((row) => row[0] === '該当なし（0件）').length, 14);
   assert.equal(g.length, 1 + 14 * 3);                                                                  // 題名 + 各節（見出し・列名・該当なし）
   assert.ok(g.every((row) => row[7] === '' || row[7] === 'ID'));                                      // IDのあるデータ行は無い
@@ -1161,7 +1177,7 @@ t('TODAY_ACTIONS: top 5 = gate pass leads + due companies only (fewer when fewer
   assert.ok(top.every((x) => x[0] !== '該当なし（0件）'));
   const s1 = g.slice(g.findIndex((x) => x[0].startsWith('現在募集中の案件')) + 2);
   assert.deepEqual(s1.slice(0, 2).map((x) => x[7]), ['L-00000000000111', 'L-00000000000222']);       // 確認待ちのS1も案件として見える（失敗は出ない）
-  const zk = g.slice(g.findIndex((x) => x[0].startsWith('ザキさんへの確認待ち')) + 2, g.findIndex((x) => x[0].startsWith('返信・見積・成約待ち')));
+  const zk = g.slice(g.findIndex((x) => x[0].startsWith('施工パートナーへの確認待ち')) + 2, g.findIndex((x) => x[0].startsWith('返信・見積・成約待ち')));
   assert.deepEqual(zk.map((x) => x[7]), ['L-00000000000222']);
   assert.ok(zk[0][4].includes('trade:'));
   // 行を創作しない：出力に現れるIDは、すべて元のシートにあるID
@@ -1185,7 +1201,7 @@ t('TODAY_ACTIONS: 資格申請 windows are a separate preparatory section (neare
   env.buildTodayActions();
   const g = grid(grids['TODAY_ACTIONS']);
   const sec = (a, b) => { const i = g.findIndex((x) => x[0].startsWith(a)); return g.slice(i + 2, b ? g.findIndex((x) => x[0].startsWith(b)) : undefined).map((x) => x[7]); };
-  assert.deepEqual(sec('資格申請の受付', 'ザキさんへの確認待ち'), ['L-00000000000333', 'L-00000000000222', 'L-00000000000111']);   // 期限切れは出ない・期限なしは最後
+  assert.deepEqual(sec('資格申請の受付', '施工パートナーへの確認待ち'), ['L-00000000000333', 'L-00000000000222', 'L-00000000000111']);   // 期限切れは出ない・期限なしは最後
   assert.ok(g.find((x) => x[7] === 'L-00000000000333')[4].includes('締切 2026-12-21'));
   assert.deepEqual(sec('今日営業するべき上位5件', '現在募集中の案件'), ['L-00000000000999']);
   assert.deepEqual(sec('現在募集中の案件', '新たに発見した'), ['L-00000000000999']);
@@ -1200,7 +1216,7 @@ t('TODAY_ACTIONS: 施工側確認 cases, 返信・見積・成約待ち and 報�
   env.buildTodayActions();
   const txt = gridText(grids['TODAY_ACTIONS']);
   const sect = (a, b) => { const g = grid(grids['TODAY_ACTIONS']); const i = g.findIndex((x) => x[0].startsWith(a)); return g.slice(i + 2, g.findIndex((x) => x[0].startsWith(b))).map((x) => x[7]); };
-  assert.deepEqual(sect('ザキさんへの確認待ち', '返信・見積・成約待ち'), [c1]);
+  assert.deepEqual(sect('施工パートナーへの確認待ち', '返信・見積・成約待ち'), [c1]);
   assert.deepEqual(sect('返信・見積・成約待ち', '報酬請求・入金待ち').sort(), ['C-0001', c2].sort());
   assert.ok(txt.includes('請求書を出す'));
   assert.ok(!txt.includes('PII'));
@@ -1276,7 +1292,8 @@ t('createOutreachDraft_: every refusal condition leaves no draft and no activity
   for (const a of ['', '   ', 'Claude', 'AI', 'システム']) assert.equal(E.draft(0, { approver: a }).error, 'no_approver');
   none();
   for (const w of E.env.OUTREACH_BANNED) { const r = E.draft(0, { body: goodBody('ご案内：' + w + 'です。') }); assert.equal(r.error, 'body', w); assert.ok(r.problems.some((p) => p.includes(w)), w); }
-  for (const w of ['10%', '10％', '１０%']) assert.equal(E.draft(0, { body: goodBody(w + 'です') }).error, 'body', w);
+  for (const w of ['10%', '10％', '１０%'])      // テスト専用：数値の％が禁止語として弾かれることの確認用の架空の値（実際の条件ではない）
+     assert.equal(E.draft(0, { body: goodBody(w + 'です') }).error, 'body', w);
   assert.equal(E.draft(0, { body: goodBody().replace(OPT, '') }).error, 'body');                    // 受信拒否の案内なし
   assert.equal(E.draft(0, { body: goodBody().replace(SB, '愛媛修繕デスク') }).error, 'body');        // 運営者情報なし
   assert.equal(E.draft(0, { body: goodBody('{法人名}様') }).error, 'body');                          // 未置換
@@ -1352,11 +1369,11 @@ t('sync: every category applies only its own effect (stage, dates, reply text, �
   assert.ok(x.row('返信下書き文').includes('候補1：') && x.row('返信下書き文').includes(SB)); assert.equal(x.E.cal.createCalls, 0); assert.equal(x.E.rows['案件'].length, 0);
   x = run(FX['資料希望']); assert.equal(x.E.co(0, '営業段階'), '返信あり'); assert.equal(x.row('状態'), '新着'); assert.ok(x.row('返信下書き文').includes('資料'));
   x = run(FX['具体的な案件相談']);                                                                      // 高速ルート
-  assert.equal(x.E.co(0, '営業段階'), '案件相談'); assert.equal(x.row('状態'), 'ザキさん確認待ち'); assert.match(x.row('案件番号'), /^MAT-\d{8}-001$/);
+  assert.equal(x.E.co(0, '営業段階'), '案件相談'); assert.equal(x.row('状態'), '施工パートナー確認待ち'); assert.match(x.row('案件番号'), /^MAT-\d{8}-001$/);
   assert.equal(x.E.rows['案件'].length, 1); assert.equal(val(x.E, '案件', 0, '法人ID'), 'C-0001'); assert.equal(val(x.E, '案件', 0, '営業段階'), '案件相談'); assert.equal(val(x.E, '案件', 0, 'メールアドレス'), ''); assert.equal(val(x.E, '案件', 0, 'ご担当者名'), '');
-  assert.ok(x.row('施工側確認事項').includes('ザキさん')); assert.ok(/工事の可否・金額・工期をお約束するものではありません/.test(x.row('返信下書き文')));
+  assert.ok(x.row('施工側確認事項').includes('施工パートナー')); assert.ok(/工事の可否・金額・工期をお約束するものではありません/.test(x.row('返信下書き文')));
   x = run(FX['将来の見込み']); assert.equal(x.E.co(0, '営業段階'), '返信あり'); assert.ok(x.E.co(0, '再営業予定日'));
-  x = run(FX['質問・条件確認']); assert.equal(x.row('状態'), 'ザキさん確認待ち'); assert.ok(x.row('施工側確認事項').startsWith('確認事項：')); assert.ok(x.row('返信下書き文').includes('施工事業者に確認'));
+  x = run(FX['質問・条件確認']); assert.equal(x.row('状態'), '施工パートナー確認待ち'); assert.ok(x.row('施工側確認事項').startsWith('確認事項：')); assert.ok(x.row('返信下書き文').includes('施工事業者に確認'));
   x = run('手数料はかかりますか'); assert.equal(x.row('状態'), '新着'); assert.equal(x.row('施工側確認事項'), ''); assert.ok(!/\d/.test(x.row('返信下書き文').replace(SB, '')));   // 数字（率）を書かない
   x = run(FX['現時点で不要']); assert.equal(x.E.co(0, '営業段階'), '失注'); assert.equal(x.E.co(0, '失注理由'), '現時点で不要'); assert.equal(x.E.co(0, '再連絡禁止'), '');
   x = run(FX['自動返信']); assert.equal(x.E.co(0, '営業段階'), '接触済み'); assert.ok(x.E.co(0, '次回行動日')); assert.equal(x.row('状態'), '対応済み');
@@ -1425,7 +1442,7 @@ t('TODAY_ACTIONS (outbound): 営業連絡の承認待ち / 新着返信 / 商談
   env.updateCompany_('C-0003', { 提案チャネル: 'EMAIL_OK', 提案文面: '件名：架空の提案\n本文…', 提案電話台本: '電話台本：架空', 取得元URL: 'https://src.example.com/c3' });
   env.updateCompany_('C-0002', { 次回行動: '' }); env.logWorkTime_('準備・管理', 20, '朝の確認');
   const g = () => grid(E.grids['TODAY_ACTIONS']);
-  const names = ['営業連絡の承認待ち', '新着返信', '商談希望', '施工側への引き継ぎ待ち', '見積・報酬請求・入金待ち', 'ザキさんへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち', '資格申請の受付', '新規営業候補', '今日営業するべき上位5件', '現在募集中の案件', '新たに発見した', 'Gmail下書きの削除待ち'];
+  const names = ['営業連絡の承認待ち', '新着返信', '商談希望', '施工側への引き継ぎ待ち', '見積・報酬請求・入金待ち', '施工パートナーへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち', '資格申請の受付', '新規営業候補', '今日営業するべき上位5件', '現在募集中の案件', '新たに発見した', 'Gmail下書きの削除待ち'];
   const sect = (a) => { const x = g(), i = x.findIndex((r) => r[0].startsWith(a + '（')); let n = x.length; for (let k = i + 2; k < x.length; k++) if (names.some((nm) => x[k][0].startsWith(nm)) && /件/.test(x[k][0])) { n = k; break; } return x.slice(i + 2, n); };
   env.buildTodayActions();
   let rows = sect('営業連絡の承認待ち'); assert.deepEqual(rows.map((r) => r[7]).sort(), ['C-0001', 'C-0003']);
@@ -1435,9 +1452,9 @@ t('TODAY_ACTIONS (outbound): 営業連絡の承認待ち / 新着返信 / 商談
   assert.deepEqual(sect('営業連絡の承認待ち').map((r) => r[7]), ['C-0003']);
   assert.deepEqual(sect('新着返信').map((r) => r[7]), ['R-00001']); assert.ok(sect('新着返信')[0][2].includes('分類'));
   assert.deepEqual(sect('商談希望').map((r) => r[7]), ['R-00001']); assert.ok(sect('商談希望')[0][5].includes('候補1')); assert.ok(sect('商談希望')[0][6].includes('年'));
-  assert.deepEqual(sect('施工側への引き継ぎ待ち').map((r) => r[7]), ['R-00002']); assert.deepEqual(sect('ザキさんへの確認待ち').map((r) => r[7]), ['R-00002']);
+  assert.deepEqual(sect('施工側への引き継ぎ待ち').map((r) => r[7]), ['R-00002']); assert.deepEqual(sect('施工パートナーへの確認待ち').map((r) => r[7]), ['R-00002']);
   env.markHandoffSent_('R-00002', APPROVER); env.buildTodayActions();
-  assert.deepEqual(sect('施工側への引き継ぎ待ち').map((r) => r[0]), ['該当なし（0件）']); assert.deepEqual(sect('ザキさんへの確認待ち').map((r) => r[7]), ['R-00002']);
+  assert.deepEqual(sect('施工側への引き継ぎ待ち').map((r) => r[0]), ['該当なし（0件）']); assert.deepEqual(sect('施工パートナーへの確認待ち').map((r) => r[7]), ['R-00002']);
   const caseNo = val(E, '返信', 1, '案件番号'); env.setCaseSalesStage_(caseNo, '見積提出'); env.buildTodayActions();
   assert.deepEqual(sect('見積・報酬請求・入金待ち').map((r) => r[7]), [caseNo]);
   env.markReplyHandled_('R-00001', APPROVER); env.buildTodayActions(); assert.deepEqual(sect('商談希望').map((r) => r[0]), ['該当なし（0件）']);
@@ -1468,11 +1485,11 @@ t('importMeetingReport_: labelled LINE text → 商談報告 columns, unknown la
   const E = ob(); const { env } = E;
   assert.ok(env.meetingReportTemplate_().includes('発注頻度：') && env.meetingReportTemplate_().includes('結果：'));
   const text = '【商談報告】\n商談日：12/15\n顧客が困っている業務：退去後の原状回復の手配\n現在の施工業者・外注体制：=HYPERLINK("http://evil.example","x")\n不足している工種：電気、内装\n発注頻度：月数回\n希望する対応条件：\n見積依頼の有無：あり\n結果：継続商談\n次回の営業機会：来月\n担当者の印象：前向き\nメモ：電話は午後が良い\n夜も可';
-  const r = J(env.importMeetingReport_(text, 'C-0001', { 報告者: 'ザキさん', now: new Date('2026-12-16T03:00:00Z') }));
+  const r = J(env.importMeetingReport_(text, 'C-0001', { 報告者: '施工パートナー', now: new Date('2026-12-16T03:00:00Z') }));
   assert.equal(r.ok, true); assert.equal(r.id, 'M-0001'); assert.equal(E.formulas.length, 0);
   const v = (h) => val(E, '商談報告', 0, h);
   assert.equal(v('法人ID'), 'C-0001'); assert.equal(v('商談日'), '2026/12/15'); assert.equal(v('顧客が困っている業務'), '退去後の原状回復の手配'); assert.equal(v('現在の施工業者・外注体制'), '=HYPERLINK("http://evil.example","x")');
-  assert.equal(v('不足している工種'), '電気、内装'); assert.equal(v('発注頻度'), '月数回'); assert.equal(v('見積依頼の有無'), 'あり'); assert.equal(v('結果'), '継続商談'); assert.equal(v('報告者'), 'ザキさん');
+  assert.equal(v('不足している工種'), '電気、内装'); assert.equal(v('発注頻度'), '月数回'); assert.equal(v('見積依頼の有無'), 'あり'); assert.equal(v('結果'), '継続商談'); assert.equal(v('報告者'), '施工パートナー');
   assert.ok(v('メモ').includes('担当者の印象：前向き') && v('メモ').includes('電話は午後が良い') && v('メモ').includes('夜も可'));
   assert.equal(E.co(0, '営業段階'), '商談');                                                         // 継続商談 → 商談
   const tpl = env.meetingReportTemplate_().replace('結果：（継続商談/見積依頼/成約/失注/保留）', '結果：保留');                           // 選択肢の説明が残ったままでも空として扱う
@@ -1530,7 +1547,7 @@ t('refusal cascade: leads of that company excluded, follow-ups cleared, unsent d
   const E = ob(2); const { env } = E;
   env.importLeadsFromCsv_(leadCsv([lead({ item_id: 'L-0000000000c001', org: 'アクメ工務店' }), lead({ item_id: 'L-0000000000c002', org: 'ベータ建設' })]), {}, new Date());
   const a = E.draft(0), b = E.draft(1); E.send(b); E.sync();
-  assert.ok(val(E, '営業活動', 1, 'メッセージID')); assert.equal(val(E, '営業活動', 0, 'メッセージID'), '');             // 下書きは送信済みではない
+  assert.ok(val(E, '営業活動', 1, 'メッセージID')); assert.equal(val(E, '営業活動', 1, '送信状態'), '送信済み'); assert.equal(val(E, '営業活動', 0, '送信状態'), '下書き');     // 下書きは送信済みではない（メッセージID列は、送るまでは下書きのメッセージID）
   env.updateCompany_('C-0001', { 次回行動: 'フォロー', 次回行動日: '2027/01/10', 再営業予定日: '2027/03/01' });
   E.gm.drafts[a.draftId].deleteFails = true; const g0 = E.env.GmailApp.getDraft; E.env.GmailApp.getDraft = (id) => { const d = g0(id); if (id === a.draftId) d.deleteDraft = () => { throw new Error('cannot delete'); }; return d; };
   E.reply(a, FX['営業連絡拒否']); E.sync();
@@ -1769,7 +1786,7 @@ t('lead_import audit: ≥32-char token compared in constant time by hand; size /
   const sneaky = leadCsv([lead2({ item_id: 'L-0000000000e003', 判断: '承認', 判断者: 'x', 判断日時: '2026/01/01', 判断無効理由: 'x', 更新日時: 'x', エンジン文面: 'x' })], [...LEX, '判断', '判断者', '判断日時', '判断無効理由', '更新日時', 'エンジン文面']);
   E.post({ action: 'lead_import', token: LEAD_TOKEN, csv: sneaky }); const o3 = leadRowOf(E, 'L-0000000000e003'); assert.deepEqual([o3['判断'], o3['判断者'], o3['判断日時'], o3['判断無効理由'], o3['エンジン文面']], ['', '', '', '', '']);
   // 夜間の再送でレート制限（既定6回/10分）
-  const F = fresh(); F.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN; const rs = []; for (let i = 0; i < 8; i++) rs.push(F.post({ action: 'capability_export', token: 'w'.repeat(40) }).error); assert.deepEqual(rs.slice(6), ['rate', 'rate']);
+  const F = fresh(); F.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN; const rs = []; for (let i = 0; i < 8; i++) { const r = F.post({ action: 'capability_export', token: LEAD_TOKEN }); rs.push(r.ok ? 'ok' : r.error); } assert.deepEqual(rs.slice(6), ['rate', 'rate']);      // 正しいトークンの呼び出しだけが枠を使う（不正な呼び出しは別の枠）
 });
 
 t('施工能力: setupSales seeds the ledger (確認済み / 音声で言及 / 未確認 / エリア=オーナー決定), idempotent; exportCapability_ gives the capability.json the engine reads', () => {
@@ -1778,7 +1795,7 @@ t('施工能力: setupSales seeds the ledger (確認済み / 音声で言及 / �
   env.setupSales(); assert.equal(E.rows['施工能力'].length, n);
   const row = (k, it) => { const r = E.rows['施工能力'].find((x) => x[0] === k && x[1] === it); return Object.fromEntries(E.hdr['施工能力'].map((h, i) => [h, r[i]])); };
   for (const it of ['一般的な建物修繕', '詳細な内装', '外壁修繕']) { assert.equal(row('工種', it)['状態'], '確認済み'); assert.equal(row('工種', it)['根拠'], 'オーナー報告'); }
-  assert.deepEqual([row('工種', '屋根')['状態'], row('工種', '屋根')['根拠'], row('工種', '小修繕')['状態'], row('工種', '小修繕')['根拠']], ['音声で言及', '音声 #1548', '音声で言及', '音声 #1726']);
+  assert.deepEqual([row('工種', '屋根')['状態'], row('工種', '屋根')['根拠'], row('工種', '小修繕')['状態'], row('工種', '小修繕')['根拠']], ['音声で言及', '音声メモ（オーナー）', '音声で言及', '音声メモ（オーナー）']);
   assert.equal(row('工種', '塗装')['状態'], '未確認'); assert.deepEqual([row('対応エリア', '愛媛県全域')['状態'], row('対応エリア', '愛媛県全域')['根拠']], ['オーナー決定', 'オーナー決定（施工側確認待ち）']);
   for (const k of ['最低受注規模', '繁忙期の空き状況', '資格・許可', '現調条件', '見積条件', '写真報告可否', '対応不可事項']) assert.equal(row(k, k)['状態'], '未確認', k);
   const cap = J(env.exportCapability_());
@@ -1787,13 +1804,13 @@ t('施工能力: setupSales seeds the ledger (確認済み / 音声で言及 / �
   assert.ok(cap.ledger.unconfirmed.some((x) => x.includes('対応エリア：愛媛県全域（オーナー決定）')));
   // 台帳を変えるとエクスポートが変わる（＝ゲートが変わる）：対応不可・確認済み・エリアの絞り込み
   assert.equal(env.updateCapability_('工種', '屋根', { 状態: '確認済み' }, 'x').ok, false);                                  // 根拠が無いと確認済みにできない
-  assert.equal(env.updateCapability_('工種', '屋根', { 状態: '確認済み', 根拠: 'ザキさんの回答（LINE）' }, 'ザキ', new Date()).ok, true);
-  assert.equal(row('工種', '屋根')['確認者'], 'ザキ'); assert.match(sheetStr(row('工種', '屋根')['確認日']), /^\d{4}\/\d{2}\/\d{2}$/);
-  assert.equal(env.updateCapability_('工種', '外壁修繕', { 状態: '対応不可', 根拠: '繁忙のため' }, 'ザキ').ok, true);
-  env.updateCapability_('対応エリア', '愛媛県全域', { 状態: '確認済み', 根拠: 'ザキさん確認', 内容: '松山市、今治市' }, 'ザキ');
+  assert.equal(env.updateCapability_('工種', '屋根', { 状態: '確認済み', 根拠: '施工パートナーの回答（LINE）' }, '施工パートナー', new Date()).ok, true);
+  assert.equal(row('工種', '屋根')['確認者'], '施工パートナー'); assert.match(sheetStr(row('工種', '屋根')['確認日']), /^\d{4}\/\d{2}\/\d{2}$/);
+  assert.equal(env.updateCapability_('工種', '外壁修繕', { 状態: '対応不可', 根拠: '繁忙のため' }, '施工パートナー').ok, true);
+  env.updateCapability_('対応エリア', '愛媛県全域', { 状態: '確認済み', 根拠: '施工パートナー確認', 内容: '松山市、今治市' }, '施工パートナー');
   const cap2 = J(env.exportCapability_()); assert.equal(cap2.trades['屋根'], 'confirmed'); assert.equal(cap2.trades['外壁修繕'], 'unavailable');
   assert.equal(cap2.core_areas.length, 20);                                                                                // 項目が「愛媛県全域」のままなら全域
-  env.updateCapability_('対応エリア', '愛媛県全域', { 状態: '音声で言及', 根拠: '音声', 内容: '松山市、今治市' }, 'ザキ'); env.updateCapability_('対応エリア', '愛媛県全域', { 状態: '未確認', 内容: '' }, 'ザキ');
+  env.updateCapability_('対応エリア', '愛媛県全域', { 状態: '音声で言及', 根拠: '音声', 内容: '松山市、今治市' }, '施工パートナー'); env.updateCapability_('対応エリア', '愛媛県全域', { 状態: '未確認', 内容: '' }, '施工パートナー');
   assert.equal(J(env.exportCapability_()).core_areas.length, 0);                                                           // 未確認のエリアは通さない
   assert.equal(env.updateCapability_('工種', 'ない', { 状態: '未確認' }, 'x').error, 'not_found'); assert.equal(env.updateCapability_('工種', '屋根', { 状態: '謎' }, 'x').error, 'invalid');
 });
@@ -1803,7 +1820,7 @@ t('buildPartnerQuestion_: needed fields only, case-card masking, no contact data
   const cn = r0.caseId; env.setCaseSalesStage_(cn, '施工側確認');
   const q = J(env.buildPartnerQuestion_(cn, { deadline: '12/20 18時' })); assert.equal(q.ok, true);
   for (const leak of ['山田', '09012345678', 'taro@', '架空の顧客', '1-2-3', 'サンプルビル']) assert.ok(!q.text.includes(leak), leak);
-  assert.ok(q.text.includes('【ザキさんへの確認依頼】') && q.text.includes('回答期限：12/20 18時')); assert.ok(q.text.includes('工種「屋根」：現在の台帳は「音声で言及」'));
+  assert.ok(q.text.includes('【施工パートナーへの確認依頼】') && q.text.includes('回答期限：12/20 18時')); assert.ok(q.text.includes('工種「屋根」：現在の台帳は「音声で言及」'));
   assert.ok(q.text.includes('対応エリア：台帳は「愛媛県全域」（オーナー決定）')); assert.ok(q.text.includes('最低受注規模：台帳は未確認です'));
   assert.ok(!q.text.includes('工種「一般的な建物修繕」'));                                                                   // 確認済みの工種は聞かない
   // 同意が無いと写真・顧客データは渡せない
@@ -1829,8 +1846,8 @@ t('営業画面: the menu opens the sidebar; the 7 sections are served; blockers
   assert.ok(!keys.includes('SENDER_BLOCK') && !keys.includes('LP_BASE_URL'));                                         // ob() が設定済み
   delete props.SENDER_BLOCK; delete props.LP_BASE_URL; props.PRODUCTION_LP_OK = 'true'; props.FEE_RATE = '0.1'; props.FORM_ENDPOINT_CONFIRMED = 'true'; props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
   const k2 = J(env.blockers_()).map((b) => b.key); assert.ok(k2.includes('SENDER_BLOCK') && k2.includes('LP_BASE_URL')); assert.ok(!k2.includes('PRODUCTION_LP_OK') && !k2.includes('FEE_RATE') && !k2.includes('formEndpoint') && !k2.includes('LEAD_IMPORT_TOKEN'));
-  for (const it of ['最低受注規模', '現調条件', '見積条件', '資格・許可', '繁忙期の空き状況', '写真報告可否', '対応不可事項']) env.updateCapability_(it, it, { 状態: '確認済み', 根拠: 'ザキさん' }, 'ザキ');
-  env.updateCapability_('工種', '屋根', { 状態: '確認済み', 根拠: 'ザキ' }, 'ザキ');
+  for (const it of ['最低受注規模', '現調条件', '見積条件', '資格・許可', '繁忙期の空き状況', '写真報告可否', '対応不可事項']) env.updateCapability_(it, it, { 状態: '確認済み', 根拠: '施工パートナー' }, '施工パートナー');
+  env.updateCapability_('工種', '屋根', { 状態: '確認済み', 根拠: '施工パートナー' }, '施工パートナー');
   assert.ok(J(env.blockers_()).find((b) => b.key === 'capability').detail.includes('対応エリア：愛媛県全域（オーナー決定）'));        // オーナー決定は、施工側確認待ちとして残る
 });
 t('営業画面: cards show why now / evidence URL / fact vs hypothesis / channel / editable draft; buttons work by ID through validated functions (history, never sends)', () => {
@@ -1855,7 +1872,7 @@ t('営業画面: cards show why now / evidence URL / fact vs hypothesis / channe
   assert.equal(leadRowOf(E, 'L-0000000000a001')['営業文面'], '件名：保存した\n\n最安です'); assert.equal(env.sbSaveText('L-0000000000a001', '  ').error, 'body');
   // 保留・除外・施工側確認（履歴つき）
   assert.equal(J(env.sbHold('L-0000000000a002')).decision, '保留'); assert.equal(J(env.sbExclude('L-0000000000a002', '不要')).decision, '除外');
-  const pc = J(env.sbPartnerCheck('L-0000000000a001')); assert.equal(pc.ok, true); assert.ok(pc.text.includes('【ザキさんへの確認依頼】')); assert.equal(leadRowOf(E, 'L-0000000000a001')['判断'], '施工側確認');
+  const pc = J(env.sbPartnerCheck('L-0000000000a001')); assert.equal(pc.ok, true); assert.ok(pc.text.includes('【施工パートナーへの確認依頼】')); assert.equal(leadRowOf(E, 'L-0000000000a001')['判断'], '施工側確認');
   const hh = hist(E).filter((x) => x['対象シート'] === 'リード候補').map((x) => x['変更後']); assert.deepEqual(hh.filter((x) => ['承認', '保留', '除外', '施工側確認'].includes(x)), ['承認', '承認', '保留', '除外', '施工側確認']);
   assert.ok(hist(E).some((x) => x['項目'] === '営業文面'));
 });
@@ -1889,10 +1906,10 @@ t('営業画面: company cards (初回連絡) — 下書き作成 is the approva
   for (const need of ['sbApprove', 'sbDraft', 'sbSaveText', 'sbPhone', 'sbHold', 'sbExclude', 'sbPartnerCheck']) assert.ok(names.has(need), need);
   assert.ok(!/innerHTML|outerHTML|document\.write|eval\(/.test(html));                                                    // 取り込んだ文字列は textContent だけで表示する（XSS 対策）
   assert.ok(!/item_id/.test(html) && !/prompt\([^)]*ID/.test(html) && called.length > 0);                              // item_id を打たせない
-  for (const sec of ['1. 夜間処理の実行状況', '2. 今日営業すべき候補', '3. 新着返信', '4. ザキさんへの確認待ち', '5. 次回連絡が必要な会社', '6. 見積・成約・報酬の対応待ち', '7. 営業開始を妨げている未確定事項']) assert.ok(html.includes(sec), sec);
+  for (const sec of ['1. 夜間処理の実行状況', '2. 今日営業すべき候補', '3. 新着返信', '4. 施工パートナーへの確認待ち', '5. 次回連絡が必要な会社', '6. 見積・成約・報酬の対応待ち', '7. 営業開始を妨げている未確定事項']) assert.ok(html.includes(sec), sec);
   for (const btn of ['承認', '下書き作成', '文面修正(保存)', '電話した(結果入力)', '保留', '除外', '施工側確認']) assert.ok(html.includes('"' + btn + '"'), btn);
 });
-t('営業画面: sections 次回連絡が必要な会社 / 見積・成約・報酬 / ザキさん確認待ち come from the same model (one row per company)', () => {
+t('営業画面: sections 次回連絡が必要な会社 / 見積・成約・報酬 / 施工パートナー確認待ち come from the same model (one row per company)', () => {
   const E = ob(1); const { env } = E;
   env.updateCompany_('C-0001', { 営業段階: '商談', 次回行動日: '2026/01/01', 次回行動: '見積の相談' });
   const d = J(env.sidebarData()); assert.deepEqual(d.followups.map((x) => x.id), ['C-0001']); assert.equal(d.followups[0].next, '見積の相談');
@@ -1900,6 +1917,260 @@ t('営業画面: sections 次回連絡が必要な会社 / 見積・成約・報
   env.setupSales(); const cn = E.post(cardPost()).caseId; env.updateCaseFields_(cn, { 法人ID: 'C-0001' }); env.setCaseSalesStage_(cn, '見積提出');
   const d2 = J(env.sidebarData()); assert.deepEqual(d2.waiting.map((x) => x.id), [cn]);                                   // 同じ法人は、より進んだ案件の1行
   env.setCaseSalesStage_(cn, '施工側確認'); assert.deepEqual(J(env.sidebarData()).partner.map((x) => x.id), [cn]);
+});
+
+
+// =====================================================================
+// 独立監査（第3段階）の指摘への対応：返信分類の否定・受信拒否の言い回し・法人の同一判定・送信検出・ゲートの再確認・認証・OAuth スコープ・営業画面のボタン
+// =====================================================================
+const classify = (env, body, subject = 'Re: ご案内') => J(env.classifyReply_(subject, body, 'a@example.com'));
+t('M-01 classifyReply_: negated replies never become 商談希望 / 資料希望 / 具体的な案件相談 (many fixtures, positive and negative)', () => {
+  const { env } = fresh();
+  const NOT_POSITIVE = ['商談希望', '資料希望', '具体的な案件相談', '質問・条件確認'];
+  const negatives = {
+    現時点で不要: ['商談は不要です。', '資料は不要です。', '松山市の事務所の外壁修繕は、当面予定していません。', '検討しましたが、今回は見送ります。打ち合わせは不要です。', '御社のサービスには興味がありません。', '必要ありません。',
+      '今回は見送りとさせてください。', '外壁の修繕は予定しておりません。', '修繕の案件はありません。', '打ち合わせは必要ございません。', '今のところ依頼する予定はありません。', 'お話を伺う必要はありません。', '資料のご送付は不要です。', '現在、困っていません。', '今は足りています。', '付き合いのある業者がいますので。', '工事の予定はなく、お話は不要です。'],
+    判断不能: ['お電話でも結構です', '資料は結構です', '大丈夫です', '資料は不要ですが、打ち合わせはお願いしたい。', '不要ではありません。', '必要がないわけではありません。', '事務所の外壁にひび割れがあります。', '状況によっては相談するかもしれませんが', '外壁の修繕は不要ですが、屋根の修繕を相談したいです。松山市の事務所。来月まで。'],
+  };
+  for (const [cat, list] of Object.entries(negatives)) for (const b of list) { const r = classify(env, b); assert.equal(r.category, cat, b + ' → ' + r.category + ' ' + r.evidence); assert.ok(!NOT_POSITIVE.includes(r.category), b); }
+  const positives = {
+    商談希望: ['一度オンラインでお話を伺いたいです。', '打ち合わせの日程を調整させてください。', 'ぜひ面談をお願いします。', 'お電話でお話しできればと思います。お時間をいただけますか。', '担当者に会っていただけますか。ミーティングを希望します。', 'ご都合のよい日に訪問してください。面談したいです。'],
+    資料希望: ['会社案内の資料をお送りください。', '料金表とパンフレットを送ってください。', '詳細を教えてください。カタログがあればお願いします。', '資料をください。'],
+    具体的な案件相談: ['実は事務所の外壁にひび割れがあり、来月までに直したいと考えています。', '松山市のアパートの屋根の雨漏りを修繕してほしいです。来週見積をお願いします。', '店舗の床が傷んでおり、年内に補修をお願いしたいです。'],
+    将来の見込み: ['来年度の予算で検討したいと思います。', '半年後にまた相談します。', '今回は見送りますが、来年度また相談します。', '時期が来たら改めて連絡します。'],
+    '質問・条件確認': ['防水工事の耐用年数と、保証は何年ですか。', '対応エリアを教えてください。', '費用はいくらくらいですか？'],
+  };
+  for (const [cat, list] of Object.entries(positives)) for (const b of list) assert.equal(classify(env, b).category, cat, b);
+  // 否定のある文は secondary にも依頼として入れない／混在は人が読む（evidence に理由）
+  const mix = classify(env, '資料は不要ですが、打ち合わせはお願いしたい。'); assert.equal(mix.category, '判断不能'); assert.ok(mix.negated && mix.evidence.includes('混在'));
+  // 案件は「依頼の動詞」が無ければ作らない（症状の描写だけでは具体的な案件相談にしない）
+  assert.equal(classify(env, '事務所の外壁にひび割れがあります。松山市です。').category, '判断不能');
+  // 引用（>）や、こちらの定型の一文（受信拒否の案内）は、分類の材料にしない
+  const quoted = classify(env, 'お話を伺いたいです。\n\n> 今後のご連絡が不要でしたら、その旨をご返信ください。以後のご連絡を控えます。\n> 資料は不要です');
+  assert.equal(quoted.category, '商談希望');
+  assert.equal(classify(env, 'お話を伺いたいです。' + '\n' + env.OPT_LINE_).category, '商談希望');
+});
+t('M-01 a negated 案件相談 creates NO 案件 row and no partner handoff; an unambiguous request does', () => {
+  const E = ob(2);
+  E.flow('松山市の事務所の外壁修繕は、当面予定していません。'); assert.equal(E.rows['案件'].length, 0);
+  assert.equal(val(E, '返信', 0, '分類'), '現時点で不要'); assert.equal(E.co(0, '営業段階'), '失注'); assert.notEqual(val(E, '返信', 0, '状態'), '施工パートナー確認待ち');
+  E.flow('外壁の修繕を予定していません。一度お話を伺いたいです。', '担当 <info1@acme1.example.com>', 1); assert.equal(E.rows['案件'].length, 0); assert.equal(val(E, '返信', 1, '分類'), '判断不能');
+  assert.match(val(E, '返信', 1, 'メモ'), /人が読んで分類する/); assert.equal(E.co(1, '営業段階'), '接触済み');          // 判断不能は段階を動かさない
+  // 判断不能の返信が「新着」のままの間は、その法人に新しい下書きを作らない（人が分類するまで待つ）
+  assert.equal(E.draft(1, {}, new Date(Date.now() + 200 * 86400000)).error, 'pending_reply');
+  const E2 = ob(1); E2.flow(FX['具体的な案件相談']); assert.equal(E2.rows['案件'].length, 1);
+});
+t('M-02 opt-out phrases ALL trigger the full refusal cascade (再連絡禁止・失注・リード除外・未送信の下書き削除）and no new draft can be made later', () => {
+  const phrases = ['今後不要です', '今後のご連絡は不要です', '配信停止をお願いします', '送らないでください', '連絡しないでください', 'メールは不要です', 'メールは今後不要です。', '今後のご案内は不要です。', '今後このようなメールはご遠慮ください。',
+    '今後ご連絡いただかなくて結構です', '営業メールは結構です', '迷惑メールに振り分けました', '今後は連絡をやめてください', '以後のご連絡はお控えください', 'メール配信を解除してください', '営業のお電話は結構です', 'ご案内は今後一切不要です', '登録を削除してください',
+    'unsubscribe', 'Please do not contact us again.', '営　業　メ　ー　ル　は　不　要'];
+  for (const ph of phrases) {
+    const E = ob(1); E.props.OUTREACH_APPROVER_NAME = APPROVER; E.env.importLeadsFromCsv_(leadCsv([lead({ item_id: 'L-0000000000d001', org: 'アクメ工務店' })]), {}, new Date());
+    const r = E.draft(0); E.send(r); const r2 = E.draft(0, {}, new Date(Date.now() + 100 * 86400000));          // 1通目は送信済み。2通目の下書き（まだ人は送っていない）
+    E.reply(r, ph); const s = E.sync(); assert.equal(s.ok, true, ph);
+    assert.equal(val(E, '返信', 0, '分類'), '営業連絡拒否', ph); assert.equal(E.co(0, '再連絡禁止'), true, ph); assert.equal(E.co(0, '営業段階'), '失注', ph); assert.equal(val(E, 'リード候補', 0, '判断'), '除外', ph);
+    assert.equal(Object.keys(E.gm.drafts).length, 0, ph + ': 未送信の下書きが残っている');
+    assert.equal(E.draft(0, {}, new Date(Date.now() + 400 * 86400000)).error, 'do_not_contact', ph);
+    assert.deepEqual(E.gm.forbidden, []);
+  }
+  // 返信不要の言い回し（「折り返しのご連絡は不要」）は拒否にしない
+  const { env } = fresh(); assert.notEqual(classify(env, '資料をお送りください。折り返しのご連絡は不要です。').category, '営業連絡拒否');
+});
+
+t('M-03 companyKeys_ / sameCompanyName_: corporate forms, width, spaces, branch suffixes; different companies are not merged', () => {
+  const { env } = fresh(); const same = (a, b) => env.sameCompanyName_(J(env.companyKeys_(a)), J(env.companyKeys_(b)));
+  for (const v of ['アクメ工務店 松山支店', 'ｱｸﾒ工務店', '(株)アクメ工務店', '株式会社アクメ工務店　本店', 'アクメ工務店営業所', 'アクメ工務店（松山）', '　アクメ　工務店　', 'ＡＣＭＥ'.length ? 'アクメ工務店 今治店' : '']) assert.equal(same('株式会社アクメ工務店', v), true, v);
+  for (const v of ['アクメ建設', 'アクメ工務店グループ', 'アク', 'ベータ建設']) assert.equal(same('株式会社アクメ工務店', v), false, v);
+  assert.equal(same('', ''), false); assert.equal(same('店', '店'), false);
+});
+t('M-03 a refused / excluded company stays blocked under variant names, URL host, mail domain and 法人番号 — in lead import, TODAY_ACTIONS, sidebar, sbApprove, sbPhone', () => {
+  const E = ob(2); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  env.updateCompany_('C-0001', { 公式URL: 'https://acme0.example.com/', 法人番号: '1234567890123' });
+  const variants = { 'L-0000000000f001': { org: 'アクメ工務店 松山支店' }, 'L-0000000000f002': { org: 'ｱｸﾒ工務店' }, 'L-0000000000f003': { org: '(株)アクメ工務店' }, 'L-0000000000f004': { org: '株式会社アクメ工務店　本店' }, 'L-0000000000f005': { org: 'アクメ工務店営業所' },
+    'L-0000000000f006': { org: '全然ちがう表記', source_url: 'https://www.acme0.example.com/recruit' }, 'L-0000000000f007': { org: 'マスク社', source_url: 'https://recruit.acme0.example.com/x' } };
+  // 拒否の「前」に取り込んだリードも、拒否の連鎖で除外になる（f001〜f003）／拒否の「後」に取り込むリードは、取込の時点で除外になる（f004〜f007）
+  const rowOf = (id, o) => lead2({ item_id: id, sales_channel: 'EMAIL_OK', ...o });
+  imp(env, ['L-0000000000f001', 'L-0000000000f002', 'L-0000000000f003'].map((id) => rowOf(id, variants[id])));
+  imp(env, [lead2({ item_id: 'L-0000000000g001', org: 'ガンマ管理', source_url: 'https://gamma.example.org/x' }), lead2({ item_id: 'L-0000000000g002', org: 'アクメ建設', source_url: 'https://acme-kensetsu.example.org/x' })]);
+  const r = E.draft(0); E.send(r); E.reply(r, FX['営業連絡拒否']); E.sync();
+  for (const id of ['L-0000000000f001', 'L-0000000000f002', 'L-0000000000f003']) assert.equal(leadRowOf(E, id)['判断'], '除外', id);
+  const res = imp(env, ['L-0000000000f004', 'L-0000000000f005', 'L-0000000000f006', 'L-0000000000f007'].map((id) => rowOf(id, variants[id])));
+  assert.equal(res.added, 4); assert.equal(res.excluded, 4);
+  for (const id of ['L-0000000000f004', 'L-0000000000f005', 'L-0000000000f006', 'L-0000000000f007']) { const o = leadRowOf(E, id); assert.deepEqual([o['判断'], o['判断者']], ['除外', '営業連絡拒否（自動）'], id); }
+  assert.equal(leadRowOf(E, 'L-0000000000g001')['判断'], ''); assert.equal(leadRowOf(E, 'L-0000000000g002')['判断'], '');                 // 別の会社は巻き込まない
+  const d = J(env.sidebarData()); const ids = d.candidates.map((c) => c.id);
+  for (const id of Object.keys(variants)) assert.ok(!ids.includes(id), id); assert.ok(ids.includes('L-0000000000g001'));
+  env.buildTodayActions(); const txt = gridText(E.grids['TODAY_ACTIONS']); for (const id of Object.keys(variants)) assert.ok(!txt.includes(id), id);
+  for (const id of Object.keys(variants)) assert.equal(env.sbApprove(id).error, 'excluded', id);
+  const before = E.rows['法人'].length;
+  for (const id of ['L-0000000000f001', 'L-0000000000f006']) { const p = J(env.sbPhone(id, '不在・折返し', '')); assert.equal(p.ok, false, id); assert.equal(p.error, 'excluded'); }
+  assert.equal(E.rows['法人'].length, before); assert.equal(E.rows['営業活動'].filter((x) => x[E.hdr['営業活動'].indexOf('手段')] === '電話').length, 0);
+  // 除外以外には戻せない（施工側確認・保留）
+  assert.equal(env.sbPartnerCheck('L-0000000000f001').error, 'excluded'); assert.equal(env.sbHold('L-0000000000f001').error, 'excluded'); assert.equal(leadRowOf(E, 'L-0000000000f001')['判断'], '除外');
+  // 法人番号で同じ会社の別の行を作ろうとしても、既存の行に当たる（新しい行を作らない）
+  assert.equal(J(env.addCompany_({ 法人名: '全く別の名前', 法人番号: '1234567890123' })).duplicate, true);
+  assert.equal(J(env.addCompany_({ 法人名: 'アクメ工務店 今治支店' })).duplicate, true); assert.equal(E.rows['法人'].length, before);
+});
+t('M-03 sbPhone for a lead whose company is unknown creates one company; a refusal on the phone blocks it under variant names too', () => {
+  const E = ob(0); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  imp(env, [lead2({ item_id: 'L-0000000000h001', org: '新規の会社 松山支店', sales_channel: 'PHONE_FIRST' }), lead2({ item_id: 'L-0000000000h002', org: '(株)新規の会社', sales_channel: 'PHONE_FIRST', source_url: 'https://example.invalid/n/2' })]);
+  const a = J(env.sbPhone('L-0000000000h001', '営業お断り', '')); assert.equal(a.ok, true); assert.equal(E.rows['法人'].length, 1);
+  assert.equal(leadRowOf(E, 'L-0000000000h002')['判断'], '除外');                             // 電話のお断りも、別の書き方のリードまで除外
+  assert.equal(J(env.sbPhone('L-0000000000h002', '担当者と話せた', '')).ok, false); assert.equal(E.rows['法人'].length, 1);
+});
+
+t('M-04 sent detection follows the SPECIFIC draft (draft ID + message ID / subject tag), not a count; reply drafts are tracked separately', () => {
+  const E = ob(1); E.props.OUTREACH_APPROVER_NAME = APPROVER; const act = (i) => val(E, '営業活動', i, '送信状態');
+  const r = E.draft(0); assert.ok(val(E, '営業活動', 0, 'メッセージID'));                                   // 作成時に、下書きのメッセージIDを保存
+  assert.equal(E.sync().sent, 0); assert.equal(act(0), '下書き');
+  E.send(r); assert.equal(E.sync().sent, 1); assert.equal(act(0), '送信済み');
+  E.reply(r, FX['商談希望']); E.sync(); assert.equal(J(E.env.createReplyDraft_('R-00001', APPROVER)).ok, true);
+  const rrow = E.rows['営業活動'].findIndex((x) => x[E.hdr['営業活動'].indexOf('結果')] === '返信下書き作成'); const rdid = val(E, '営業活動', rrow, '下書きID');
+  // 人が下書きを使わず、手書きの返信を同じスレッドから送った：下書きは Gmail に残っているので、返信下書きの行は未送信のまま
+  E.gm.threads[r.threadId].messages.push({ id: 'mx1', from: 'desk@example.com', to: 'info0@acme0.example.com', subject: 'Re: 手書き', body: '手書き', date: new Date(Date.now() + 60000), draft: false });
+  const s1 = E.sync(); assert.equal(s1.sent, 0); assert.equal(val(E, '営業活動', rrow, '送信状態'), '下書き'); assert.ok(E.gm.drafts[rdid]);
+  // 相手が拒否 → 未送信の返信下書きも、Gmail から削除される
+  E.gm.inbound(r.threadId, { from: 'x <info0@acme0.example.com>', body: '今後の連絡は不要です。送らないでください。', date: new Date(Date.now() + 120000) });
+  E.sync(); assert.equal(E.co(0, '再連絡禁止'), true); assert.equal(E.gm.drafts[rdid], undefined); assert.equal(val(E, '営業活動', rrow, '送信状態'), '取消'); assert.deepEqual(E.gm.forbidden, []);
+});
+t('M-04 a draft the human deleted becomes 取消 (not 送信済み); a returned reply draft can be re-created; getDrafts unavailable → no guess; send-as aliases count as own', () => {
+  const E = ob(2); E.props.OUTREACH_APPROVER_NAME = APPROVER;
+  const a = E.draft(0), b = E.draft(1);
+  E.env.GmailApp.getDraft(a.draftId).deleteDraft();                                             // 人が下書きを削除
+  const s = E.sync(); assert.equal(s.sent, 0); assert.equal(s.cancelled, 1); assert.equal(val(E, '営業活動', 0, '送信状態'), '取消'); assert.equal(val(E, '営業活動', 1, '送信状態'), '下書き');
+  assert.equal(E.draft(0, {}).ok, true);                                                       // 取消の行は重複防止に数えない（作り直せる）
+  // getDrafts が使えない夜は、送信かどうかを推測しない
+  E.gm.draftsFail = true; E.send(b); const s2 = E.sync(); assert.equal(s2.draftCheck, 'unavailable'); assert.equal(s2.sent, 0); assert.equal(val(E, '営業活動', 1, '送信状態'), '下書き');
+  E.gm.draftsFail = false; assert.equal(E.sync().sent, 1); assert.equal(val(E, '営業活動', 1, '送信状態'), '送信済み');
+  // 別名（Send mail as）から送ったものも、自分の送信
+  const E2 = ob(1); E2.props.OUTREACH_FROM_ALIASES = 'sales@example.com'; const c = E2.draft(0); E2.gm.drafts[c.draftId].msg.from = '愛媛修繕デスク <sales@example.com>'; E2.send(c);
+  const s3 = E2.sync(); assert.equal(s3.sent, 1); assert.equal(s3.replies, 0); assert.equal(E2.rows['返信'].length, 0);
+  // 返信下書きを人が削除したら、返信シートの下書きIDを外して「新着」に戻す（もう一度作れる）
+  const E3 = ob(1); E3.props.OUTREACH_APPROVER_NAME = APPROVER; const d3 = E3.draft(0); E3.send(d3); E3.reply(d3, FX['資料希望']); E3.sync();
+  const rd = J(E3.env.createReplyDraft_('R-00001', APPROVER)); assert.equal(rd.ok, true); assert.equal(val(E3, '返信', 0, '状態'), '返信下書き済み');
+  E3.env.GmailApp.getDraft(rd.draftId).deleteDraft(); E3.sync(); assert.equal(val(E3, '返信', 0, '下書きID'), ''); assert.equal(val(E3, '返信', 0, '状態'), '新着'); assert.equal(J(E3.env.createReplyDraft_('R-00001', APPROVER)).ok, true);
+});
+
+t('M-05 company-card drafts re-check the latest lead gates (sales_route / exclusion) and the channel evidence on the 法人 row', () => {
+  const E = ob(2); const { env, props, gm } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  env.updateCompany_('C-0001', { 提案文面: '件名：法人カードの件名\n\nご担当者様\n詳細：{LP_URL}', 提案チャネル: 'EMAIL_OK' }); env.updateCompany_('C-0002', { 提案文面: '件名：x\n\n本文' });
+  imp(env, [lead2({ item_id: 'L-0000000000i001', org: 'アクメ工務店 松山支店', gate_status: 'fail', gate_reasons: 'sales_route:fail(採用・求人専用の窓口)', title: '採用ページ' })]);
+  assert.equal(env.sbDraft('C-0001', '').error, 'lead_gate'); assert.equal(Object.keys(gm.drafts).length, 0);                // ゲートが fail の同じ会社のリード → 法人カードからも作れない
+  assert.ok(!J(env.sidebarData()).candidates.some((c) => c.id === 'C-0001')); env.buildTodayActions(); assert.ok(!gridText(E.grids['TODAY_ACTIONS']).includes('次回行動が「初回連絡」で、承認済みの営業活動がない（チャネル：EMAIL_OK）'));   // 承認待ちの一覧にも出さない
+  assert.equal(J(env.sbExclude('L-0000000000i001', '採用窓口')).ok, true);
+  assert.equal(env.sbDraft('C-0001', '').error, 'excluded'); assert.equal(Object.keys(gm.drafts).length, 0);                // 除外したリードの会社 → 作れない
+  assert.equal(env.createOutreachDraft_('C-0001', E.args(0)).error, 'excluded'); assert.equal(E.rows['営業活動'].length, 0);
+  // 法人に提案チャネルの記録が無い（既定の EMAIL_OK にしない）
+  assert.equal(env.sbDraft('C-0002', '').error, 'channel'); assert.equal(Object.keys(gm.drafts).length, 0);
+  // 営業受付条件に、営業お断りの記載
+  env.updateCompany_('C-0002', { 提案チャネル: 'EMAIL_OK', 営業受付条件: '営業のお電話・メールはお断りしております' }); assert.equal(env.sbDraft('C-0002', '').error, 'sales_route'); assert.equal(Object.keys(gm.drafts).length, 0);
+  env.updateCompany_('C-0002', { 営業受付条件: '法人のお客様のみ。修繕のご相談を承ります' }); const ok = J(env.sbDraft('C-0002', '')); assert.equal(ok.ok, true, JSON.stringify(ok)); assert.equal(Object.keys(gm.drafts).length, 1);   // 問題が無ければ作れる
+  // リードから作るときも、承認のあとでゲートが落ちたら作らない（承認は効かない）
+  const E2 = ob(1); E2.props.OUTREACH_APPROVER_NAME = APPROVER; imp(E2.env, [lead2({ item_id: 'L-0000000000i002', org: 'アクメ工務店' })]);
+  assert.equal(J(E2.env.sbApprove('L-0000000000i002')).ok, true); E2.rows['リード候補'][0][E2.env.LEAD_HEADERS.indexOf('gate_status')] = 'fail';
+  assert.equal(E2.env.sbDraft('L-0000000000i002', '件名：x\n\n本文').error, 'gate'); assert.equal(Object.keys(E2.gm.drafts).length, 0);
+});
+
+t('minor: excluding a company deletes its Gmail drafts (like a refusal); excluding via the sheet is caught by TODAY_ACTIONS (削除待ち)', () => {
+  const E = ob(2); const { env, props, gm } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  imp(env, [lead2({ item_id: 'L-0000000000j001', org: 'アクメ工務店 松山支店' })]);
+  const a = E.draft(0), b = E.draft(1);
+  const x = J(env.sbExclude('C-0001', '合わない')); assert.equal(x.ok, true); assert.equal(x.drafts, 1); assert.equal(x.leads, 1);
+  assert.equal(gm.drafts[a.draftId], undefined); assert.equal(val(E, '営業活動', 0, '送信状態'), '取消'); assert.equal(leadRowOf(E, 'L-0000000000j001')['判断'], '除外'); assert.ok(gm.drafts[b.draftId]);
+  // シートで直接「除外」を入れた場合：下書きの行が残っているので、TODAY_ACTIONS が「削除待ち」に出す
+  E.rows['法人'][1][E.hdr['法人'].indexOf('除外')] = 'YES'; env.buildTodayActions(); const txt = gridText(E.grids['TODAY_ACTIONS']);
+  assert.ok(txt.includes('Gmail下書きの削除待ち（拒否した法人・人が Gmail で削除）（1件）') && txt.includes('未送信の下書きの行が残っています'));
+});
+t('minor: an approval expires when the deadline passes (even inside the 30-day window); sbDraft refuses an expired / gate-failed approval', () => {
+  const E = ob(1); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  const soon = dayStr(new Date(Date.now() + 2 * 86400000)).replace(/\//g, '-');
+  imp(env, [lead2({ item_id: 'L-0000000000k001', org: 'アクメ工務店', deadline: soon })]);
+  assert.equal(J(env.sbApprove('L-0000000000k001')).ok, true);
+  const o = env.findLead_('L-0000000000k001').row.o;
+  assert.equal(env.effectiveDecision_(o, new Date()), '承認'); assert.equal(env.effectiveDecision_(o, new Date(Date.now() + 4 * 86400000)), '要再確認');      // 期限日を過ぎた時点で失効
+  E.rows['リード候補'][0][env.LEAD_HEADERS.indexOf('deadline')] = '2020-01-01';
+  assert.equal(env.sbDraft('L-0000000000k001', '件名：x\n\n本文').error, 'not_approved'); assert.equal(Object.keys(E.gm.drafts).length, 0);
+});
+t('minor: a 除外 / 保留 lead whose conditions change gets a note (decision unchanged); a refused company\'s lead cannot be moved out of 除外', () => {
+  const E = ob(1); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  imp(env, [lead2({ item_id: 'L-0000000000l001', org: 'ガンマ管理', finding_status: '募集中' })]);
+  assert.equal(J(env.sbHold('L-0000000000l001')).ok, true);
+  const r = imp(env, [lead2({ item_id: 'L-0000000000l001', org: 'ガンマ管理', finding_status: '募集再開', deadline: '2099-06-30' })]); assert.equal(r.updated, 1);
+  const o = leadRowOf(E, 'L-0000000000l001'); assert.equal(o['判断'], '保留'); assert.match(o['判断無効理由'], /条件が変わりました（参考・判断は変えていません）/);
+});
+t('minor: lead_import run status 一部失敗 (partial): rows of the working sources are imported and the sidebar shows 一部失敗; unknown statuses are refused', () => {
+  const E = fresh(); E.env.setupSales(); E.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
+  const steps = { discover: { status: 'error', detail: 'HTTP 500', count: 0 }, manual_findings: { status: 'ok', detail: '', count: 1 }, pipeline: { status: 'ok', detail: '', count: 1 } };
+  const r = E.post({ action: 'lead_import', token: LEAD_TOKEN, csv: leadCsv([lead2({ item_id: 'L-0000000000m001' })], LEX), run: { run_id: 'N0000009', status: 'partial', started: 'a', finished: 'b', steps, failed_steps: ['discover'] } });
+  assert.equal(r.added, 1); assert.equal(r.run, 'recorded'); assert.equal(E.rows['リード候補'].length, 1);
+  const v = J(E.env.runStatusView_(new Date())); assert.deepEqual([v.verdict, v.status], ['partial', 'partial']); assert.ok(v.text.includes('一部失敗'));
+  assert.ok(J(E.env.blockers_()).some((b) => b.key === 'night_run' && b.label.includes('一部失敗')));
+  assert.equal(E.post({ action: 'lead_import', token: LEAD_TOKEN, csv: '', run: { run_id: 'N0000010', status: 'bogus', steps: {} } }).error, 'bad_run');
+  assert.ok(E.env.SIDEBAR_HTML_.includes('一部失敗') || E.env.SIDEBAR_HTML_.includes('"partial"'));
+});
+t('M-10 / minor: OAuth scope for GmailApp is declared and listed as a blocker until confirmed; GMAIL_SCOPE_CONFIRMED clears it; mailbox guard; no send-like calls (extended source scan)', () => {
+  const man = JSON.parse(readFileSync(new URL('../backend/google-apps-script/appsscript.json', import.meta.url), 'utf8'));
+  assert.ok(man.oauthScopes.includes('https://mail.google.com/')); assert.ok(man.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets'));
+  const E = ob(1); assert.ok(J(E.env.blockers_()).some((b) => b.key === 'gmailScope')); E.props.GMAIL_SCOPE_CONFIRMED = 'true'; assert.ok(!J(E.env.blockers_()).some((b) => b.key === 'gmailScope'));
+  const readme = readFileSync(new URL('../backend/google-apps-script/README.md', import.meta.url), 'utf8'); assert.ok(readme.includes('https://mail.google.com/') && readme.includes('トレードオフ'));
+  E.props.OUTREACH_FROM_EMAIL = 'other@example.com'; assert.equal(E.draft(0).error, 'mailbox'); assert.equal(E.sync().error, 'mailbox'); assert.equal(Object.keys(E.gm.drafts).length, 0);
+  const src = readFileSync(new URL('../backend/google-apps-script/Code.gs', import.meta.url), 'utf8'); const i = src.indexOf('function notify_('), j = src.indexOf('\n}\n', i) + 3;
+  const rest = (src.slice(0, i) + src.slice(j)).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  assert.ok(!/\.(reply|replyAll|forward)\s*\(/.test(rest), 'reply/forward call'); assert.ok(!/\[\s*['"][a-zA-Z]*send/i.test(rest), 'bracket access to send'); assert.ok(!/createDraftReplyAll|sendDraft|\.markSent|Gmail\.Users/.test(rest));
+  assert.ok(!new RegExp(['ザ' + 'キ', '10' + '%', '#15' + '48', '#17' + '26'].join('|')).test(src));      // （検査用の文字列は、リポジトリ全体の検索に掛からないよう分割）                                             // 公開リポジトリの衛生（呼び名・報酬率・音声メモの番号）
+});
+
+t('営業画面（返信カード）: 返信の下書きを作成（先に文面を見せる→確認して作成・送らない）／日程候補を表示／施工パートナーへ引き継ぎ／対応済みにする', () => {
+  const E = ob(2); const { env, props, gm } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  E.flow(FX['商談希望']); const rid = 'R-00001';
+  const d0 = J(env.sidebarData()); const c = d0.replies.find((x) => x.id === rid); assert.ok(c); assert.deepEqual([c.kind, c.cls, c.state, c.canDraft], ['reply', '商談希望', '新着', true]); assert.ok(c.draftText.includes('候補1'));
+  const pv = J(env.sbReplyPreview(rid)); assert.equal(pv.ok, true); assert.ok(pv.text.includes('お返事をありがとうございます')); assert.equal(Object.keys(gm.drafts).length, 0);                   // 見せるだけ。まだ下書きは作らない
+  const sl = J(env.sbReplySlots(rid)); assert.equal(sl.ok, true); assert.equal(sl.slots.length, 3); assert.equal(Object.keys(gm.drafts).length, 0); assert.deepEqual(gm.forbidden, []);
+  assert.equal(env.sbReplyDraft(rid, '最安でご案内します').error, 'body'); assert.equal(Object.keys(gm.drafts).length, 0);                              // 禁止語は作れない
+  const edited = pv.text.replace('お返事をありがとうございます。', 'お返事をありがとうございます（手直し）。');
+  const dr = J(env.sbReplyDraft(rid, edited)); assert.equal(dr.ok, true, JSON.stringify(dr)); assert.equal(Object.keys(gm.drafts).length, 1); assert.deepEqual(gm.forbidden, []);
+  assert.ok([...Object.values(gm.drafts)][0].msg.body.includes('（手直し）')); assert.equal(val(E, '返信', 0, '状態'), '返信下書き済み'); assert.equal(val(E, '返信', 0, '承認者'), APPROVER);
+  assert.equal(env.sbReplyDraft(rid, edited).error, 'already'); assert.equal(env.sbReplyPreview(rid).error, 'already');
+  const hc = J(env.sbHandoff(rid)); assert.equal(hc.ok, true); assert.ok(hc.text.includes('引き継ぎカード') && hc.text.includes('【匿名】') && !hc.text.includes('アクメ工務店') && hc.line.length <= 400);       // 同意前は匿名
+  assert.equal(val(E, '返信', 0, '引き継ぎ日時'), ''); assert.equal(J(env.sbHandoffSent(rid)).ok, true); assert.ok(val(E, '返信', 0, '引き継ぎ日時'));
+  assert.equal(J(env.sbReplyDone(rid)).ok, true); assert.equal(val(E, '返信', 0, '状態'), '対応済み'); assert.ok(!J(env.sidebarData()).replies.some((x) => x.id === rid));
+  // できない返信：拒否・判断不能は下書きを作らない／存在しない・形式の違うID
+  E.flow(FX['営業連絡拒否'], '担当 <info1@acme1.example.com>', 1); assert.equal(env.sbReplyPreview('R-00002').error, 'category'); assert.equal(env.sbReplyPreview('R-99999').error, 'not_found'); assert.equal(env.sbReplyPreview('x').error, 'not_found'); assert.equal(env.sbHandoff('C-0001').error, 'invalid');
+  const noName = ob(1); noName.flow(FX['資料希望']); delete noName.props.OUTREACH_APPROVER_NAME; assert.equal(noName.env.sbReplyDraft('R-00001', '').error, 'no_approver'); assert.equal(noName.env.sbReplyDone('R-00001').error, 'no_approver');
+});
+t('営業画面（施工パートナー確認待ちカード）: 確認依頼文を表示／回答を記録（返信・案件・リード→施工能力の台帳）', () => {
+  const E = ob(2); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
+  E.flow(FX['具体的な案件相談']); const caseNo = val(E, '返信', 0, '案件番号'); assert.match(caseNo, /^MAT-/);
+  const pc = J(env.sidebarData()).partner.find((x) => x.id === 'R-00001'); assert.ok(pc); assert.equal(pc.kind, 'reply'); assert.equal(pc.state, '施工パートナー確認待ち');
+  const tx = J(env.sbPartnerText('R-00001')); assert.equal(tx.ok, true); assert.ok(tx.text.includes('【確認依頼】') && tx.line.length <= 400);
+  assert.equal(env.sbPartnerAnswer('R-00001', '謎', '').error, 'invalid'); assert.equal(env.sbPartnerAnswer('R-00001', '対応不可', '').error, 'invalid');              // 対応不可・条件付きは理由が必要
+  const a = J(env.sbPartnerAnswer('R-00001', '条件付きで対応可', '現調は来週以降')); assert.equal(a.ok, true); assert.equal(a.recorded, 'reply');
+  assert.equal(val(E, '返信', 0, '状態'), '新着'); assert.match(val(E, '返信', 0, '施工側確認事項'), /回答（.*）：条件付きで対応可／現調は来週以降/);
+  assert.match(sheetStr(E.rows['案件'][0][env.CASE_HEADERS.indexOf('メモ')]), /施工パートナーの回答/);
+  // 案件番号
+  const c2 = J(env.sbPartnerAnswer(caseNo, '対応可', '')); assert.equal(c2.ok, true); assert.equal(c2.recorded, 'case'); assert.ok(sheetStr(E.rows['案件'][0][env.CASE_HEADERS.indexOf('対応可否回答（feasibility_at）')]));
+  // リード：工種を施工能力の台帳へ（対応可→確認済み／対応不可→対応不可）。台帳に無い工種は足す。「施工側確認」の判断は外す
+  imp(env, [lead2({ item_id: 'L-0000000000n001', org: 'ガンマ管理', trades: '塗装・特殊工事', gate_status: '確認待ち', gate_reasons: 'trade:確認待ち(塗装=unconfirmed)' })]);
+  assert.equal(J(env.sbPartnerCheck('L-0000000000n001')).ok, true); assert.equal(leadRowOf(E, 'L-0000000000n001')['判断'], '施工側確認');
+  assert.equal(env.sbPartnerAnswer('L-0000000000n001', '対応不可', '').error, 'invalid');
+  const l1 = J(env.sbPartnerAnswer('L-0000000000n001', '対応可', 'OKとの回答（LINE）')); assert.equal(l1.ok, true); assert.deepEqual(l1.trades, ['塗装', '特殊工事']);
+  const cap = J(env.exportCapability_()); assert.equal(cap.trades['塗装'], 'confirmed'); assert.equal(cap.trades['特殊工事'], 'confirmed');
+  const ledger = E.rows['施工能力'].map((r) => Object.fromEntries(E.hdr['施工能力'].map((h, i) => [h, sheetStr(r[i])]))); const row = ledger.find((x) => x['項目'] === '塗装'); assert.equal(row['状態'], '確認済み'); assert.match(row['根拠'], /施工パートナーの回答/); assert.equal(row['確認者'], APPROVER);
+  assert.equal(leadRowOf(E, 'L-0000000000n001')['判断'], '');
+  imp(env, [lead2({ item_id: 'L-0000000000n002', org: 'デルタ住設', trades: '防水' })]); assert.equal(J(env.sbPartnerAnswer('L-0000000000n002', '対応不可', '対応していない')).ok, true); assert.equal(J(env.exportCapability_()).trades['防水'], 'unavailable');
+  assert.equal(env.sbPartnerAnswer('L-9999999999z999', '対応可', '').error, 'not_found'); assert.equal(env.sbPartnerText('L-9999999999z999').error, 'not_found');
+  delete props.OUTREACH_APPROVER_NAME; assert.equal(env.sbPartnerAnswer('R-00001', '対応可', '').error, 'no_approver');
+});
+t('営業画面: the status line is derived from the sheet (survives a reload), sections are collapsible, the draft textarea is 220px, 事実 is not duplicated, no partner nickname', () => {
+  const E = ob(1); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER; imp(env, [lead2({ item_id: 'L-0000000000p001', org: 'アクメ工務店' })]);
+  assert.equal(J(env.sbApprove('L-0000000000p001')).ok, true);
+  const c = J(env.sidebarData()).candidates[0]; assert.match(c.statusLine, /^承認しました（\d{2}:\d{2}）$/); assert.equal(c.factNote, '出典の原文');
+  const dr = J(env.sbDraft('L-0000000000p001', '件名：x\n\n本文')); assert.equal(dr.ok, true, JSON.stringify(dr));
+  const c2 = J(env.sidebarData()).candidates[0]; assert.match(c2.statusLine, /承認しました（\d{2}:\d{2}）／下書きを作成しました（\d{2}:\d{2}・未送信）/);              // 再読み込み（もう一度 sidebarData）でも残る
+  const html = env.SIDEBAR_HTML_; assert.ok(html.includes('height:220px')); assert.ok(html.includes('"details"') && html.includes('"summary"') && html.includes('"toggle"'));
+  assert.ok(!html.includes('ザ' + 'キ')); assert.equal((html.match(/確認できた事実/g) || []).length, 1);
+  for (const lbl of ['返信の下書きを作成', '日程候補を表示', '施工パートナーへ引き継ぎ', '対応済みにする', '確認依頼文を表示', '回答を記録']) assert.ok(html.includes('"' + lbl + '"'), lbl);
+  for (const fn of ['sbReplyPreview', 'sbReplyDraft', 'sbReplySlots', 'sbHandoff', 'sbHandoffSent', 'sbReplyDone', 'sbPartnerText', 'sbPartnerAnswer']) assert.equal(typeof env[fn], 'function', fn);
 });
 
 console.log(`backend tests passed: ${passed}`);

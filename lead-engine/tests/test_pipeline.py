@@ -94,7 +94,7 @@ class GateAndPriorityTests(DataDirTest):
         q = self.queue()[0]
         self.assertEqual(q['gate_status'], '確認待ち')
         self.assertIn('trade:確認待ち(屋根=voice', q['gate_reasons'])
-        self.assertIn('ザキさん', q['next_action'])
+        self.assertIn('施工パートナー', q['next_action'])
 
     def test_tradeless_area_imama_pending(self):
         c = Capability(None)

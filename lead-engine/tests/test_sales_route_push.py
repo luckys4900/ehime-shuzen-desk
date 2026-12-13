@@ -247,8 +247,8 @@ class FingerprintLpTests(DataDirTest):
 
 class GasStub:
     """Stub of the GAS web app: records POSTs, answers like lead_import / capability_export."""
-    def __init__(self, token=TOKEN, capability=None, fail_http=False):
-        self.posts, self.token, self.capability, self.fail_http = [], token, capability, fail_http
+    def __init__(self, token=TOKEN, capability=None, fail_http=False, extra=None):
+        self.posts, self.token, self.capability, self.fail_http, self.extra = [], token, capability, fail_http, extra or {}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -267,6 +267,7 @@ class GasStub:
                 else:
                     rows = [l for l in (body.get('csv') or '').splitlines()[1:] if l]
                     res = {'ok': True, 'added': len(rows), 'updated': 0, 'duplicates': 0, 'invalidated': 0, 'rejected': 0, 'refused_test': 0, 'run': 'recorded'}
+                    res.update(outer.extra)
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
@@ -310,7 +311,7 @@ class PushTests(DataDirTest):
         bad = self.ok_state(0)
         bad['steps']['discover'] = dict(status='source_error', detail='HTTP 500', count=0)
         r = push.run_status(bad)
-        self.assertEqual((r['status'], r['steps']['discover']['status']), ('failed', 'error'))
+        self.assertEqual((r['status'], r['steps']['discover']['status'], r['failed_steps']), ('partial', 'error', ['discover']))   # the pipeline ran: partial (一部失敗), not failed
         skipped = self.ok_state(0)
         skipped['steps']['pipeline'] = dict(status='skipped', detail='no upstream step succeeded')
         self.assertEqual(push.run_status(skipped)['status'], 'failed')                  # nothing ran is not "0件"
@@ -329,11 +330,28 @@ class PushTests(DataDirTest):
         self.assertEqual(s.posts[1]['csv'], '')
         self.assertEqual(s.posts[1]['run']['status'], 'ok')                                         # still a successful run: 0件, not 失敗
 
+    def test_partial_run_pushes_rows_of_the_sources_that_worked(self):
+        s = self.stub()
+        self.queue_rows(2)
+        part = self.ok_state(2)
+        part['steps']['discover']['status'] = 'source_error'          # one source failed, the pipeline still ran
+        r = push.push(self.dd, part, self.penv(s), opener=no_proxy_opener())
+        self.assertEqual((r['status'], r['sent']), ('ok', 2))
+        self.assertEqual((s.posts[0]['run']['status'], s.posts[0]['run']['failed_steps']), ('partial', ['discover']))
+        self.assertIn('L-push0000', s.posts[0]['csv'])
+
+    def test_rows_the_sheet_rejected_are_not_marked_delivered(self):
+        s = self.stub(extra=dict(rejected=1))
+        self.queue_rows(2)
+        push.push(self.dd, self.ok_state(2), self.penv(s), opener=no_proxy_opener())
+        self.assertEqual(push.push(self.dd, self.ok_state(2), self.penv(self.stub()), opener=no_proxy_opener())['sent'], 2)
+
     def test_failed_run_pushes_no_rows(self):
         s = self.stub()
         self.queue_rows(2)
         bad = self.ok_state(2)
         bad['steps']['discover']['status'] = 'source_error'
+        bad['steps']['pipeline'] = dict(status='skipped', detail='no upstream step succeeded')
         r = push.push(self.dd, bad, self.penv(s), opener=no_proxy_opener())
         self.assertEqual(r['status'], 'ok')
         self.assertEqual((s.posts[0]['csv'], s.posts[0]['run']['status']), ('', 'failed'))

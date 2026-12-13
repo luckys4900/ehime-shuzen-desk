@@ -81,11 +81,11 @@ step('5. 返信（9分類）を模擬受信 → 取り込み・分類（返信�
   assert.equal(J(env.syncOutreachThreads_(day2)).replies, 0);            // 二重に取り込まない
 });
 
-step('6. CRM 反映：段階・次回行動・失注理由・日程候補・ザキさん確認・案件（高速ルート）', () => {
+step('6. CRM 反映：段階・次回行動・失注理由・日程候補・施工パートナー確認・案件（高速ルート）', () => {
   assert.equal(co(ids[0], '営業段階'), '返信あり'); assert.equal(val('返信', 0, '日程候補').split('\n').length, 3);
   assert.equal(co(ids[1], '営業段階'), '返信あり');
-  assert.equal(co(ids[2], '営業段階'), '案件相談'); assert.equal(rows['案件'].length, 1); assert.equal(val('案件', 0, '法人ID'), ids[2]); assert.equal(val('返信', 2, '状態'), 'ザキさん確認待ち');
-  assert.ok(co(ids[3], '再営業予定日')); assert.equal(val('返信', 4, '状態'), 'ザキさん確認待ち'); assert.ok(String(val('返信', 4, '施工側確認事項')).startsWith('確認事項：'));
+  assert.equal(co(ids[2], '営業段階'), '案件相談'); assert.equal(rows['案件'].length, 1); assert.equal(val('案件', 0, '法人ID'), ids[2]); assert.equal(val('返信', 2, '状態'), '施工パートナー確認待ち');
+  assert.ok(co(ids[3], '再営業予定日')); assert.equal(val('返信', 4, '状態'), '施工パートナー確認待ち'); assert.ok(String(val('返信', 4, '施工側確認事項')).startsWith('確認事項：'));
   assert.equal(co(ids[5], '営業段階'), '失注'); assert.equal(co(ids[5], '失注理由'), '現時点で不要'); assert.ok(!co(ids[5], '再連絡禁止'));
   assert.equal(co(ids[7], '営業段階'), '接触済み'); assert.ok(co(ids[7], '次回行動日'));
   assert.equal(co(ids[8], '営業段階'), '接触済み'); assert.equal(val('返信', 8, '返信下書き文'), '');          // 判断不能：何も変えない
@@ -126,7 +126,7 @@ step('10. 指標：下書きは接触に数えない／各件数と率（分母0
   assert.equal(m.total.rates['商談獲得率'].display, '0%'); assert.equal(m.total.rates['施工側受託率'].display, '0%'); assert.equal(m.total.rates['見積移行率'].display, '—');   // 商談報告がまだ無い：分母が0の率は —
   assert.equal(m.work['準備・管理'], 25); assert.ok(m.byRoute.E && m.byRoute.F && m.byWave['1']);
   const rep = J(env.importMeetingReport_('商談日：12/20\n結果：見積依頼\n見積依頼の有無：あり', ids[0], { now: day2 })); assert.equal(rep.ok, true);
-  assert.deepEqual(J(env.outreachMetrics_({ from: '2026/12/01', to: '2026/12/31' }, day2)).total.rates['商談獲得率'], { numerator: 1, denominator: 10, display: '10%' });
+  assert.deepEqual(J(env.outreachMetrics_({ from: '2026/12/01', to: '2026/12/31' }, day2)).total.rates['商談獲得率'], { numerator: 1, denominator: 10, display: '10%' });   // テスト専用：商談獲得率（1/10）の表示。報酬率ではない
   console.log('      ' + JSON.stringify(m.total.counts));
 });
 

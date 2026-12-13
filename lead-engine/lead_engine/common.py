@@ -28,8 +28,32 @@ def data_dir(env=None):
     d = (env or os.environ).get('LEAD_DATA_DIR', '')
     if not d:
         raise ConfigError('環境変数 LEAD_DATA_DIR が未設定です（リポジトリの外のフォルダを指定してください）')
+    _refuse_inside_repo(d)
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def _repo_root():
+    """The git working tree this package lives in ('' when installed elsewhere)."""
+    cur = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for _ in range(4):
+        if os.path.exists(os.path.join(cur, '.git')):
+            return cur
+        nxt = os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return ''
+
+
+def _refuse_inside_repo(d):
+    """The data directory holds company data, queue files and message drafts: it must never sit inside this (public) repository."""
+    root = _repo_root()
+    if not root:
+        return
+    real, rroot = os.path.realpath(d), os.path.realpath(root)
+    if real == rroot or real.startswith(rroot + os.sep):
+        raise ConfigError('LEAD_DATA_DIR がリポジトリの中を指しています。公開リポジトリに営業データが入らないよう、リポジトリの外のフォルダを指定してください')
 
 
 def today(env=None):
@@ -60,6 +84,14 @@ def norm_text(s):
     """Normalised text for comparison: NFKC, lower-case, whitespace/punctuation removed."""
     s = nfkc(s).lower()
     return re.sub(r'[\s　、。，,．.・:：;；!！?？「」『』（）()\[\]【】\-－―~〜～/／]+', '', s)
+
+
+def fold(s):
+    """Matching form for keyword tests: NFKC, lower-case, ALL whitespace (incl. zero-width) removed, katakana unified to hiragana.
+    '営　業　お　断　り' and 'セールス'/'せーるす'/'ｾｰﾙｽ' all fold to one spelling. Compare folded text with folded words only."""
+    s = unicodedata.normalize('NFKC', s or '').lower()
+    s = re.sub(r'[\s\u200b\u200c\u200d\u2060\ufeff]+', '', s)
+    return ''.join(chr(ord(c) - 0x60) if '\u30a1' <= c <= '\u30f6' else c for c in s)
 
 
 def host_key(url_or_host):
@@ -135,10 +167,30 @@ def find_dates(text, ref=None):
 
 
 # ---------------- ids ----------------
-def item_id(source_url, title, deadline=''):
-    """Identity of a listing = its URL + title. The deadline is deliberately NOT part of it: a changed deadline on the same
-    notice is a REFRESH of the same item (so a prior approval can be invalidated), not a new lead."""
-    key = '|'.join([norm_url(source_url), norm_text(title)])
+_DATE_LABEL_RE = re.compile(r'(?:提出期限|応募期限|受付期限|申込期限|公告期限|参加申請期限|見積提出期限|締め?切り?|期限|期日|受付期間|募集期間|応募期間|掲載日|公開日|公告日|更新日|投稿日|令和|平成)\s*[:：]?')
+
+
+def strip_dates(text):
+    """The text with every date and deadline label removed: the identity of a listing must not move when its deadline does."""
+    t = nfkc(text or '')
+    spans = [(a, b) for a, b, _ in find_dates(t)]
+    for a, b in sorted(spans, reverse=True):
+        t = t[:a] + ' ' + t[b:]
+    t = _DATE_LABEL_RE.sub(' ', t)
+    t = re.sub(r'(?:まで|迄|から|より)(?=\s|$)', ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+def content_hash(text):
+    """Hash of the normalised body WITHOUT dates: tells two different notices behind the same link / link text apart."""
+    return hashlib.sha256(norm_text(strip_dates(text)).encode('utf-8')).hexdigest()[:10]
+
+
+def item_id(source_url, title, deadline='', salt=''):
+    """Identity of a listing = its URL + title WITH DATES AND DEADLINE LABELS REMOVED (+ an optional content salt when one page holds
+    several different notices behind the same link text). The deadline is deliberately NOT part of it, directly or through the title:
+    a changed deadline on the same notice is a REFRESH of the same item (so a prior approval can be invalidated), not a new lead."""
+    key = '|'.join([norm_url(source_url), norm_text(strip_dates(title))] + ([salt] if salt else []))
     return 'L-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:14]
 
 

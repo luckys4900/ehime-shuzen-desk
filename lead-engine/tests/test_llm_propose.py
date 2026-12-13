@@ -189,6 +189,7 @@ class ProposeTests(DataDirTest):
         self.assertTrue(os.path.exists(os.path.join(self.dd, 'proposals', 'L-b.md')))
 
     def test_banned_wording_fails_generation(self):
+        # テスト専用：率・割合の数値が禁止語として弾かれることの確認用の架空の値（実際の条件ではない）
         for w in ['実績', '件数', '即日', '24時間', '翌日', '3日以内', '○日以内', '保証', '最安', '無料', '10%', '１０％']:
             self.assertEqual(propose.check_banned('当社は' + w + 'です'), [propose.BANNED.search('当社は' + w + 'です').group(0)], w)
         # our own text is clean

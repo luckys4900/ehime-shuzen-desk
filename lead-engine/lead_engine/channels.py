@@ -6,8 +6,8 @@ or from live-findings.csv (same column names). The window text and flags are use
 (recruitment-only, resident/tenant/owner-only, sales refused)."""
 import os
 
-from .common import col, nfkc, norm_company, read_csv
-from .keywords import (RECRUIT_ONLY_WORDS, RESIDENT_ONLY_RE, RESIDENT_ONLY_WORDS, SALES_REFUSAL_RE, SALES_REFUSAL_WORDS, has_any)
+from .common import col, fold, nfkc, norm_company, read_csv
+from .keywords import (RECRUIT_ONLY_WORDS, RESIDENT_ONLY_RE, RESIDENT_ONLY_WORDS, SALES_REFUSAL_RE, SALES_REFUSAL_WORDS, has_any_folded)
 
 CHANNELS = ('EMAIL_OK', 'FORM_OK', 'PHONE_FIRST')
 FLAG_ALIASES = {
@@ -31,14 +31,13 @@ def parse_flags(raw):
 
 def block_reasons(text='', flags=()):
     """Set of blocking reasons found in a window's text (Japanese keyword sets) plus explicit flags."""
-    t = nfkc(text or '')
-    low = t.lower()
+    t = fold(text)                                   # width / whitespace / kana insensitive (全角空白・半角カナ・カタカナ表記ゆれ)
     out = set(flags or ())
-    if has_any(t, RECRUIT_ONLY_WORDS) or 'recruit' in low:
+    if has_any_folded(t, RECRUIT_ONLY_WORDS):
         out.add('recruit_only')
-    if has_any(t, RESIDENT_ONLY_WORDS) or RESIDENT_ONLY_RE.search(t):
+    if has_any_folded(t, RESIDENT_ONLY_WORDS) or RESIDENT_ONLY_RE.search(t):
         out.add('resident_only')
-    if has_any(t, SALES_REFUSAL_WORDS) or SALES_REFUSAL_RE.search(t):
+    if has_any_folded(t, SALES_REFUSAL_WORDS) or SALES_REFUSAL_RE.search(t):
         out.add('sales_refused')
     return out
 
@@ -64,7 +63,8 @@ def record_for(item, master):
     m = (master or {}).get(norm_company(item.get('org', '')), {})
     ch = normalize_channel(item.get('contact_channel') or m.get('channel', ''))
     ev = (item.get('channel_evidence') or m.get('evidence', '')).strip()
-    wt = ' '.join(x for x in (item.get('contact_window_text') or m.get('window_text', ''), ev) if x)
+    # The item's window text is COMBINED with the master's, never a replacement: a refusal written anywhere wins.
+    wt = ' '.join(x for x in (item.get('contact_window_text', ''), m.get('window_text', ''), ev) if x)
     flags = parse_flags(item.get('contact_flags', '')) | parse_flags(m.get('flags', ''))
     return dict(channel=ch, evidence=ev, window_text=wt, flags=flags)
 

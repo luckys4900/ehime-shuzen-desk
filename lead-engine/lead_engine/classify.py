@@ -4,7 +4,7 @@ import re
 
 from .common import find_dates, nfkc
 from .findings import is_qualification_window
-from .keywords import (CLOSED_RE, INJECTION_RE, partner_hits, JOB_WORDS, PARTNER_WORDS, REFUSAL_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any, trades_in)
+from .keywords import (CLOSED_RE, INJECTION_RE, TRADE_KEYWORDS, partner_hits, JOB_WORDS, PARTNER_WORDS, REFUSAL_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any, trades_in)
 
 FACILITY_RE = re.compile(r'賃貸管理|不動産管理|ビル管理|マンション管理|施設管理|ファシリティ|建物管理|管理会社|プロパティマネジメント')
 DEMAND_RE = re.compile(r'修繕計画|改修予定|修繕予定|工事予定|発注予定|大規模修繕|長期修繕|修繕積立')
@@ -63,8 +63,25 @@ def apply_llm(item, rules, llm_result, llm_status):
         return out
     text = text_of(item)
     if not out['trades'] and llm_result['trades']:
-        out['trades'] = list(llm_result['trades'][:5])
-        out['notes'] = out['notes'] + ['工種はLLM補完（要確認）']
+        # A trade the LLM adds must be corroborated by the page text itself (the trade name, or a vocabulary keyword that maps to it).
+        # Anything else is only recorded as unverified. Even a corroborated trade leaves the trade GATE at 確認待ち (trades_source='llm'):
+        # the LLM can never turn a gate to pass.
+        ftext = nfkc(text)
+        ok, dropped = [], []
+        for tr in llm_result['trades'][:5]:
+            tr = nfkc(tr).strip()
+            kws = [kw for kw, name in TRADE_KEYWORDS if name == tr]
+            if tr and (tr in ftext or any(kw in ftext for kw in kws)):
+                ok.append(tr)
+            elif tr:
+                dropped.append(tr)
+        if ok:
+            out['trades'] = ok
+            out['trades_source'] = 'llm'
+            out['notes'] = out['notes'] + ['工種はLLM補完（本文の語で裏づけあり・ゲートは確認待ちのまま）']
+        if dropped:
+            out['llm_unverified_trades'] = dropped
+            out['notes'] = out['notes'] + ['LLMが挙げた工種は本文に根拠がないため採用しない：' + '・'.join(dropped)]
     if not out['area'] and llm_result['area'] and llm_result['area'] in text:
         out['area'] = llm_result['area']
     if not item.get('deadline') and llm_result.get('deadline') and llm_result['deadline'] in text:

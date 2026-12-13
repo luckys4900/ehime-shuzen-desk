@@ -4,7 +4,7 @@ import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
-from .common import find_dates, host_key, item_id, nfkc, norm_company
+from .common import content_hash, find_dates, host_key, item_id, nfkc, norm_company, strip_dates
 from .keywords import (JOB_WORDS, PARTNER_WORDS, partner_hits, RELEVANT_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any)
 
 BLOCK_TAGS = {'p', 'li', 'tr', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'dd', 'dt', 'ul', 'ol', 'table', 'body', 'header', 'footer', 'main'}
@@ -135,7 +135,7 @@ def posted_of(text, ref, deadline):
     return ''
 
 
-def make_item(page_url, text, link, title, fetched_at, ref, org_default='', source_id='', route='', posted_hint='', origin='discover'):
+def make_item(page_url, text, link, title, fetched_at, ref, org_default='', source_id='', route='', posted_hint='', origin='discover', id_title=None, id_salt=''):
     text = re.sub(r'\s+', ' ', text).strip()
     deadline = deadline_of(text, ref)
     posted = posted_hint or posted_of(text, ref, deadline)
@@ -145,7 +145,7 @@ def make_item(page_url, text, link, title, fetched_at, ref, org_default='', sour
     src = urljoin(page_url, link) if link else page_url
     if urlparse(src).scheme not in ('http', 'https'):
         src = page_url
-    return dict(item_id=item_id(src, title, deadline), kind=kind, title=title, org=org, area=areas_in(text), area_source='text' if areas_in(text) else '',
+    return dict(item_id=item_id(src, title if id_title is None else id_title, deadline, id_salt), kind=kind, title=title, org=org, area=areas_in(text), area_source='text' if areas_in(text) else '',
                 source_url=src, found_on=page_url, fetched_at=fetched_at, posted_date=posted, deadline=deadline,
                 raw_quote=text[:EXCERPT_MAX], text=text[:1500], source_id=source_id, route=route, origin=origin)
 
@@ -155,6 +155,7 @@ def items_from_page(page_url, data, fetched_at, ref, source_id='', route='', org
     text = decode(data) if isinstance(data, bytes) else data
     items, outside = [], []
     seen = set()
+    cands = []
     master_names = master_names or set()
     page_host = host_key(page_url)
     entries = rss_entries(text) if re.match(r'\s*(<\?xml|<rss|<feed|<rdf)', text, re.I) else None
@@ -184,11 +185,24 @@ def items_from_page(page_url, data, fetched_at, ref, source_id='', route='', org
             kind_override = 'company'
         else:
             kind_override = ''
-        it = make_item(page_url, t, pick[1], title, fetched_at, ref, org_default, source_id, route, origin=origin)
+        # identity: the title with dates/deadline labels removed (a linkless block's "title" is its first 60 characters, which may hold the deadline)
+        id_title = strip_dates(rss_title or pick[0] or t)[:60]
+        it = make_item(page_url, t, pick[1], title, fetched_at, ref, org_default, source_id, route, origin=origin, id_title=id_title)
         if kind_override:
             it['kind'] = 'company'
+        cands.append((it, t, pick[1], title, id_title))
+    # Several DIFFERENT notices can sit behind the same link and link text (e.g. a generic 「公募」 PDF link). Dropping the later ones
+    # silently would lose leads, so a group with >1 distinct content gets a content salt for EVERY member (order-independent ids).
+    groups = {}
+    for it, t, _l, _ti, _idt in cands:
+        groups.setdefault(it['item_id'], set()).add(content_hash(t))
+    for it, t, link, title, id_title in cands:
+        if len(groups[it['item_id']]) > 1:
+            kind = it['kind']
+            it = make_item(page_url, t, link, title, fetched_at, ref, org_default, source_id, route, origin=origin, id_title=id_title, id_salt=content_hash(t))
+            it['kind'] = kind
         if it['item_id'] in seen:
-            continue
+            continue                                # the same notice repeated (identical content apart from dates)
         seen.add(it['item_id'])
         items.append(it)
     return items, outside

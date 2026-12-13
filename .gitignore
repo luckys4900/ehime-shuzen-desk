@@ -1,2 +1,21 @@
 node_modules
 dist
+
+# --- 営業データ・私的ファイルの防御（公開リポジトリに入れない。データは LEAD_DATA_DIR（リポジトリの外）に置く） ---
+leaddata/
+lead-data/
+private/
+*.env
+.env
+.env.*
+env.bat
+# 私的な文面（テストの架空データは tests/ の下だけ許可）
+templates.json
+!lead-engine/tests/**/templates.json
+companies-master*.csv
+queue-*.csv
+fetch-log.csv
+capability.json
+capability.json.prev
+*.jsonl
+proposals*/
