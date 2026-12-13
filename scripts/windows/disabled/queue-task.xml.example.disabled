@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-16"?>
+<!--
+  【無効・使用禁止】定時自動実行：無効（公式な確認待ち）。このフォルダの README.md を参照。
+  Anthropic の公式ドキュメントまたはサポートの書面回答で許可が確認できるまで、取り込まないこと。
+  取り込み方：タスクスケジューラ > 操作 > タスクのインポート。保存時の文字コードは UTF-16 にすること。
+  PCの電源が入っていて、オーナーがログオンしている夜間だけ動く。1回の処理件数は QUEUE_MAX_PER_RUN（既定3）で制限される。
+  Claude Code の利用枠はオーナーの他のClaude利用と共通なので、夜間に動かし、他の作業中は自動で後回しにする設計。
+  ★ C:\Users\YOURNAME をオーナーの実際のパスに直す。
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>愛媛修繕デスク 修正依頼キュー（任意）</Description></RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-01-01T02:41:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>
+    <StartWhenAvailable>false</StartWhenAvailable>
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Users\YOURNAME\ehime-shuzen-desk\scripts\windows\queue-run.bat</Command>
+      <Arguments>/scheduled</Arguments>
+    </Exec>
+  </Actions>
+</Task>

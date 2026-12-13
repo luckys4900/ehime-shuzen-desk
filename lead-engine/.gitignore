@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+leaddata/
+lead-data/
+private/
+*.env
+env.bat
+templates.json
+!tests/**/templates.json
+companies-master*.csv
+queue-*.csv
+fetch-log.csv
+capability.json*
+*.jsonl
+proposals*/

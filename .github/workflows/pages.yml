@@ -31,7 +31,7 @@ jobs:
 
   verify:
     needs: deploy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       SITE: https://luckys4900.github.io/ehime-shuzen-desk/
     steps:
