@@ -601,6 +601,18 @@ function findDuplicateIn_(rows, name, url, houjinBangou) {
   return '';
 }
 
+var DUP_FLAG_ = '重複の可能性（要確認）';
+/** 同じURLのホスト（共有ホストはパスまで）または同じ営業用メールを持つ法人のID（自分自身を除く）。統合はしない。印を付けて人が確認する */
+function sharedContactIds_(rows, url, mail, selfId) {
+  var k = urlKey_(url), m = emailOf_(mail), out = [];
+  if (!k && !m) return out;
+  rows.forEach(function (r) {
+    var id = String(r.o['法人ID']);
+    if (id === selfId) return;
+    if ((k && urlKey_(r.o['公式URL']) === k) || (m && emailOf_(r.o['営業用メール']) === m)) out.push(id);
+  });
+  return out;
+}
 function findCompanyById_(id) {
   if (!COMPANY_ID_RE.test(str_(id, 20))) return null;
   var t = readTable_('法人');
@@ -615,6 +627,28 @@ function findCompanyById_(id) {
 var CORP_FORMS_RE_ = /株式会社|有限会社|合同会社|合資会社|合名会社|一般社団法人|公益社団法人|一般財団法人|公益財団法人|社会福祉法人|医療法人|学校法人|特定非営利活動法人|npo法人|\(株\)|\(有\)|\(合\)|\(同\)|㈱|㈲|㈳|co\.?,?ltd\.?|inc\.|corp\./g;
 var BRANCH_RE_ = /(支店|営業所|出張所|支社|事業所|本店|本社|支所|営業部)$/;   // 単独の「店」「事務所」は含めない（工務店・〇〇店は社名の一部）
 var FREE_MAIL_ = ['gmail.com', 'yahoo.co.jp', 'yahoo.com', 'outlook.com', 'outlook.jp', 'hotmail.com', 'hotmail.co.jp', 'icloud.com', 'me.com', 'docomo.ne.jp', 'ezweb.ne.jp', 'au.com', 'softbank.ne.jp', 'i.softbank.jp', 'nifty.com', 'biglobe.ne.jp', 'live.jp', 'ybb.ne.jp', 'plala.or.jp', 'ocn.ne.jp'];
+// ブロック用の正規化（広い・安全側）：NFKC・ひらがな→カタカナ・英字は小文字・法人格を除く・括弧書きを除く・空白と記号をすべて除く
+var BLOCK_DESC_RE_ = /(?:支店|営業所|出張所|支社|事業所|本店|本社|支所|営業部|事務所|店|所)$/;     // 支店表記（残りがこの語尾で終わるときは、同じ会社の拠点とみなす）
+var BLOCK_PLACE_RE_ = /^(?:松山|今治|新居浜|西条|大洲|宇和島|八幡浜|四国中央|伊予|東温|西予|宇和|愛媛|四国|[一-龥]{1,3}[市区町村郡])$/;
+var KANA_ROMAJI_ = { ア: 'a', イ: 'i', ウ: 'u', エ: 'e', オ: 'o', カ: 'ka', キ: 'ki', ク: 'ku', ケ: 'ke', コ: 'ko', ガ: 'ga', ギ: 'gi', グ: 'gu', ゲ: 'ge', ゴ: 'go', サ: 'sa', シ: 'si', ス: 'su', セ: 'se', ソ: 'so', ザ: 'za', ジ: 'zi', ズ: 'zu', ゼ: 'ze', ゾ: 'zo', タ: 'ta', チ: 'ti', ツ: 'tu', テ: 'te', ト: 'to', ダ: 'da', ヂ: 'di', ヅ: 'du', デ: 'de', ド: 'do', ナ: 'na', ニ: 'ni', ヌ: 'nu', ネ: 'ne', ノ: 'no', ハ: 'ha', ヒ: 'hi', フ: 'hu', ヘ: 'he', ホ: 'ho', バ: 'ba', ビ: 'bi', ブ: 'bu', ベ: 'be', ボ: 'bo', パ: 'pa', ピ: 'pi', プ: 'pu', ペ: 'pe', ポ: 'po', マ: 'ma', ミ: 'mi', ム: 'mu', メ: 'me', モ: 'mo', ヤ: 'ya', ユ: 'yu', ヨ: 'yo', ラ: 'ra', リ: 'ri', ル: 'ru', レ: 're', ロ: 'ro', ワ: 'wa', ヲ: 'wo', ン: 'n', ヴ: 'vu' };
+/** かなを子音の骨格（ローマ字から母音を除いたもの）にする。英字の「Test」とカナの「テスト」を、どちらも tst にそろえる（ブロック用の安全側の照合） */
+function blockSkeleton_(key) {
+  var out = '';
+  for (var i = 0; i < key.length; i++) {
+    var ch = key.charAt(i);
+    if (/[ッーァィゥェォャュョヮ]/.test(ch)) continue;
+    var r = KANA_ROMAJI_[ch];
+    out += (r === undefined ? ch : r).replace(/[aeiou]/g, '');
+  }
+  return out.replace(/(.)\1+/g, '$1');
+}
+function blockKey_(name) {
+  var s = str_(name, 300);
+  try { s = s.normalize('NFKC'); } catch (e) { /* そのまま */ }
+  s = s.toLowerCase().replace(CORP_FORMS_RE_, '').replace(/\([^)]*\)/g, '').replace(/[ぁ-ゖ]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 0x60); });
+  try { s = s.replace(/[\s​\p{P}\p{S}]/gu, ''); } catch (e) { s = s.replace(/[\s​\-‐・･.,、。_\/\\|:;'"~〜※*+]/g, ''); }
+  return s;
+}
 function companyKeys_(name) {
   var s = str_(name, 300);
   try { s = s.normalize('NFKC'); } catch (e) { /* そのまま */ }
@@ -622,21 +656,28 @@ function companyKeys_(name) {
   var tokens = s.split(/[\s​　]+/).map(function (x) { return x.replace(/[・･.,\-]/g, ''); }).filter(Boolean);
   var full = tokens.join('');
   var base = full.replace(BRANCH_RE_, '');
-  return { full: full, base: base, branch: base !== full, tokens: tokens };
+  var key = blockKey_(name);
+  return { full: full, base: base, branch: base !== full, tokens: tokens, key: key, skel: /[a-z]/.test(key) || /[ァ-ヶ]/.test(key) ? blockSkeleton_(key) : '' };
+}
+/** 候補 x が、ブロックしている会社 b の名前で始まり、残りが空・地名・支店表記（…店・…所で終わる）のとき true */
+function blockPrefix_(b, x) {
+  if (!b || !x || x.length < b.length || x.indexOf(b) !== 0) return false;
+  if (x.length === b.length) return true;
+  if (b.length < 3) return false;
+  var rest = x.slice(b.length);
+  return BLOCK_DESC_RE_.test(rest) || BLOCK_PLACE_RE_.test(rest);
 }
 /**
- * ブロック用の名前照合（広い）。拒否・除外・再連絡禁止を「見逃さない」ためだけに使う。同一判定・宛先の決定には使わない（identityMatch_）。
- * 同じとみなすのは：(1) 本体（支店・営業所・本店などの語を除いた名前）が同じ、(2) 一方の語（空白で区切った単位）が、もう一方の先頭の語と完全に同じで、長い方の残りが支店表記
- * 例）「テスト社」と「テスト社 松山支店」は同じ。「伊予建設」と「伊予建設工業 松山支店」は別の会社（先頭の語が「伊予建設工業」で違う。部分文字列の一致は見ない）。
- * 「松山工務店」と「松山工務」、「愛媛ホーム」と「愛媛ホームサービス店」も別（単独の「店」は支店表記ではない）
+ * ブロック用の名前照合（広い・安全側）。拒否・除外・再連絡禁止を「見逃さない」ためだけに使う。同一判定・宛先の決定には使わない（identityMatch_）。
+ * 正規化した名前（NFKC・ひらがな＝カタカナ・小文字・法人格と空白・記号を除く）で、一方が他方で始まり、残りが空・地名・「…支店／営業所／店／所」のとき同じ会社（どちらの向きでも）。
+ * 例）「テスト社」＝「テスト社松山支店」「テスト社 松山店」「テスト社 松山事務所」「てすと社」。「伊予建設」≠「伊予建設工業」（工業は支店表記ではない）。
+ * 英字とカナが混ざる名前（Test社／テスト社）は、子音の骨格でも比べる
  */
 function blockNameMatch_(a, b) {
-  if (!a.base || !b.base) return false;
-  if (a.full === b.full || a.base === b.base) return true;
-  var x = a.tokens.length <= b.tokens.length ? a : b, y = x === a ? b : a;
-  if (x.tokens.length === y.tokens.length || !y.branch || x.full.length < 3) return false;
-  for (var i = 0; i < x.tokens.length; i++) if (x.tokens[i] !== y.tokens[i]) return false;
-  return true;
+  if (!a.key || !b.key) return false;
+  if (blockPrefix_(a.key, b.key) || blockPrefix_(b.key, a.key)) return true;
+  if (a.skel && b.skel && a.skel.length >= 3 && b.skel.length >= 3 && (/[a-z]/.test(a.key) !== /[a-z]/.test(b.key)) && (blockPrefix_(a.skel, b.skel) || blockPrefix_(b.skel, a.skel))) return true;
+  return false;
 }
 function sameCompanyName_(a, b) { return blockNameMatch_(a, b); }
 /** 同一判定用の名前：法人格と空白だけを除いた完全一致（語尾・前方一致は見ない） */
@@ -714,9 +755,14 @@ function addCompany_(c, now) {
   return withLock_(function () {
     var t = mustTable_('法人');
     var dup = findDuplicateIn_(t.rows, c['法人名'], c['公式URL'], c['法人番号']);
-    if (dup) return { ok: true, id: dup, duplicate: true };
+    if (dup) {            // 除外・再連絡禁止の会社に当たったときも、新しい（ブロックされていない）行は作らない。解除は人が、その行で明示的に行う（履歴に残る）
+      var dr = t.rows.filter(function (r) { return String(r.o['法人ID']) === dup; })[0];
+      return dr && isBlockedCo_(dr.o) ? { ok: true, id: dup, duplicate: true, blocked: true } : { ok: true, id: dup, duplicate: true };
+    }
     var o = {};
     COMPANY_HEADERS.forEach(function (h) { o[h] = c[h] === undefined ? '' : c[h]; });
+    var twins = sharedContactIds_(t.rows, c['公式URL'], c['営業用メール']);       // 統合はしない。同じURLのホスト・同じ営業用メールの行があるときは「重複の可能性」の印を付ける
+    if (twins.length) o['検証状態'] = DUP_FLAG_ + '：' + twins.join('・') + (o['検証状態'] ? '／' + o['検証状態'] : '');
     if (!o['営業段階']) o['営業段階'] = '未接触';
     var errors = validateCompany_(o);
     if (errors.length) return { ok: false, error: 'invalid', fields: errors };
@@ -1458,6 +1504,7 @@ function createOutreachDraft_(companyId, o, now) {
   if (channel !== 'EMAIL_OK' && !isForm && !isPhone) return fail_('channel', 'チャネルが EMAIL_OK（メール可）ではありません');
   if (!approver || !isHumanName_(approver)) return fail_('no_approver', '承認者（人の名前）が必要です');
   if (blockedTwin_(c)) return fail_('do_not_contact', '同じ会社の別の行が除外・再連絡禁止です');
+  if (String(c['検証状態'] || '').indexOf('重複の可能性') === 0) return fail_('possible_duplicate', '同じURL・同じ営業用メールの別の法人があります（重複の可能性）。人が確認して、検証状態を直すまで、下書きは作りません');
   if (String(c['営業段階']) === '失注') { var rd = dueDay_(c['再営業予定日']); if (!rd || rd > dayStr_(now)) return fail_('lost', '失注の法人です。再営業予定日が来るまで（または人が営業段階を戻すまで）下書きは作りません'); }
   var heldReply = (readTable_('返信') || { rows: [] }).rows.filter(function (r) { return String(r.o['法人ID']) === cid && String(r.o['分類']) === '判断不能' && String(r.o['状態']) === '新着'; })[0];
   if (heldReply) return fail_('pending_reply', '人が分類していない返信（' + heldReply.o['返信ID'] + '）があります。分類して「対応済み」にするまで、新しい下書きは作りません');
@@ -1504,6 +1551,14 @@ function createOutreachDraft_(companyId, o, now) {
       return d && now.getTime() - d.getTime() <= dedupe * 86400000;
     });
     if (recent.length) return fail_('dedupe', dedupe + '日以内に同じ法人へ下書きを作成済みです（' + recent[0].o['活動ID'] + '）');
+    // 宛先のアドレス単位でも数える：別の法人の行でも、同じ営業用メールへ、期間内に下書きがあれば作らない（1日の上限もアドレスごと）
+    var addrOf = {}; ((readTable_('法人') || { rows: [] }).rows).forEach(function (r) { addrOf[String(r.o['法人ID'])] = emailOf_(r.o['営業用メール']); });
+    var toAddr = reg.toLowerCase();
+    var sameAddr = mine.filter(function (r) { return String(r.o['送信状態']) !== '取消' && addrOf[String(r.o['法人ID'])] === toAddr; });
+    var addrRecent = sameAddr.filter(function (r) { var d = cellDate_(r.o['日時']); return d && now.getTime() - d.getTime() <= dedupe * 86400000; });
+    if (addrRecent.length) return fail_('dedupe_address', dedupe + '日以内に、同じ宛先（' + toAddr + '）へ下書きを作成済みです（' + addrRecent[0].o['活動ID'] + '・法人 ' + addrRecent[0].o['法人ID'] + '）。別の法人の行でも、同じ宛先へは重ねて作りません');
+    var addrCap = limitFromProp_('OUTREACH_ADDRESS_DAILY_CAP', 1);
+    if (sameAddr.filter(function (r) { var d = cellDate_(r.o['日時']); return d && dayStr_(d) === today; }).length >= addrCap) return fail_('daily_cap_address', '同じ宛先への1日の下書き上限（' + addrCap + '件）に達しました');
     var todays = mine.filter(function (r) { var d = cellDate_(r.o['日時']); return d && dayStr_(d) === today; });
     if (todays.length >= cap) return fail_('daily_cap', '1日の下書き上限（' + cap + '件）に達しました');
     var id, existing = null;
@@ -1553,7 +1608,9 @@ var RE_REFUSE = [
   /(?:メール|アドレス|メールアドレス|連絡先|リスト|配信先|登録|個人情報)[^。]{0,6}(?:削除|消去|抹消)(?!依頼ではあり|ではあり|の必要は|は不要)/,
   /(?:ご連絡|連絡|ご案内|案内|ご提案|メール|お電話|お知らせ)[^。]{0,6}(?:いただか|頂か|くださら|下さら)なくて(?:結構|けっこう|よい|良い|大丈夫)/,
   /営業(?:メール|連絡|電話)?(?:は|を)?(?:お断り|不要|ご遠慮)|迷惑(?:です|メール)(?!フォルダ|ボックス|に入っ|フィルタ)/,
-  /stop\s*contacting|unsubscribe|do\s*not\s*(?:contact|email)|don'?t\s*(?:contact|email)/i,
+  /stop\s*contacting|unsubscribe|do\s*not\s*(?:contact|email)|don'?t\s*(?:contact|email)|remove\s*(?:me|us)|ストップ/i,
+  // 送付の停止・送ってこないで・営業メールは受け付けていない・配信は希望しない・今後は不要・今後はご遠慮
+  /(?:送付|送信|配信)(?:を|は)?(?:停止|中止)|(?:送信|配信|送付)(?:は|を)?お?やめ|送(?:って|信)?(?:こ|く)ないで|(?:営業|宣伝|広告)?(?:メール|連絡|電話)?(?:を|は)?(?:受け付けて|お受けして|受信して)(?:おりません|いません|いない)|(?:配信|送信|送付|連絡)(?:を)?(?:は)?希望(?:しません|いたしません|しない)|(?:不要です|いりません)[。、]?(?:今後|以後|以降)|(?:今後|以後)は?ご遠慮/,
   // 訴え・通報は、送り手が行為を予告する形だけ（「入居者様から雨漏りの訴えがあり」は拒否ではない）
   /(?:として|と|を|に)(?:通報|訴え)(?:ます|しま|いたしま|する|させて)|迷惑行為として|(?:警察|消費者センター|行政|当局)に(?:通報|訴え)/
 ];
@@ -1561,7 +1618,7 @@ var RE_REFUSE = [
 var RE_CHANNEL_ONLY_ = /(?:今後の?|以後の?|これからの?)?(?:(?:お|ご)?電話|ご?訪問|お?伺い|電話営業)(?:は|も|を|など|等)?(?:今後|もう|一切)?(?:不要|いりません|要りません|ご遠慮|遠慮|お断り|ご無用|無用|お控え)|(?:電話|訪問)(?:は|を)?しないで/g;
 var RE_EMAIL_BEFORE_ = /(?:メール|ＤＭ|dm|fax|ファックス|ご?連絡|ご?案内|営業)(?:も|や|と|、)?$/i;
 // 拒否と同じ返信にある「依頼」の言い回し（拒否の文そのものと、否定された文は数えない）
-var RE_MIX_REQ_ = /お願いしたい|お願いできれば|お願いしたく|見積|依頼(?:したい|します|いたします|したく)|相談(?:したい|します|いたします|させて)|ご相談(?:したい|します|いたします|させて|です|ください)|来てほしい|来てもらいたい|来てください|来ていただ|資料(?:を|が|は)?(?:ください|下さい|送って|お送り|欲しい|ほしい|希望)|お話(?:を)?(?:伺|聞)|打ち合わせ(?:したい|をしたい)|商談|修繕(?:したい|してほしい|をお願い)|直したい|お伺いしたい/;
+var RE_MIX_REQ_ = /資料|見積|相談|依頼|送って|送付してください|お送りください|お送り下さい|お願いしたい|お願いできれば|お願いしたく|見積|依頼(?:したい|します|いたします|したく)|相談(?:したい|します|いたします|させて)|ご相談(?:したい|します|いたします|させて|です|ください)|来てほしい|来てもらいたい|来てください|来ていただ|資料(?:を|が|は)?(?:ください|下さい|送って|お送り|欲しい|ほしい|希望)|お話(?:を)?(?:伺|聞)|打ち合わせ(?:したい|をしたい)|商談|修繕(?:したい|してほしい|をお願い)|直したい|お伺いしたい/;
 /** チャネル限定の断りを取り除く。{ phone, visit, residual }。同じ節にメール等の拒否が含まれる（「メールも電話も不要」）ときは取り除かない */
 function channelOnlyRefusal_(text) {
   var t = String(text || ''), res = { phone: false, visit: false, residual: t }, re = new RegExp(RE_CHANNEL_ONLY_.source, 'g'), m, out = '', last = 0;
@@ -2737,6 +2794,12 @@ function todayModel_(now) {
   var tag = function (row, kind, id, ck, lv) { row.meta = { kind: kind, id: String(id || ''), ck: ck || '', lv: lv }; return row; };
   var model = { today: today, now: now, sections: [], topLevel: topLevel, blocked: blocked };
   var section = function (name, rows, limit, hidden) {
+    rows.forEach(function (r) {         // 同じURLのホスト・同じ営業用メールの別の法人がある行には、「重複の可能性」を添える（統合はしない。人が確認する）
+      var m = r.meta, co = m && m.kind === 'company' ? coById[m.id] : null;
+      if (!co) return;
+      var twins = sharedContactIds_(companies, co['公式URL'], co['営業用メール'], m.id);
+      if (twins.length && String(r[2]).indexOf('重複の可能性') < 0) r[2] = String(r[2]) + '［重複の可能性：' + twins.slice(0, 3).join('・') + ' と同じURL・メール（要確認）］';
+    });
     var kept = rows.filter(function (r) {
       var m = r.meta;
       if (!m || !m.ck || m.lv >= 2) return true;
@@ -3240,6 +3303,7 @@ function companyCard_(co, row, now, acts) {
   return { kind: 'company', id: String(o['法人ID']), title: String(o['法人名'] || ''), org: String(o['法人名'] || ''), priority: '', gate: '', why: row ? row[2] : '', url: String(o['取得元URL'] || o['公式URL'] || ''), fact: '公開情報：' + String(o['公開連絡先'] || '（記載なし）'), factNote: '法人シートの記録',
     hypothesis: String(lead.hypothesis || ''), channel: ch, channelEvidence: String(o['営業用メール取得元'] || ''), deadline: '', decision: '', invalid: '', text: fillLp_(String(o['提案文面'] || lead['営業文面'] || ''), lpPath, medium, String(o['法人ID'])),
     phoneScript: String(o['提案電話台本'] || lead['電話台本'] || ''), companyId: String(o['法人ID']), hasCompany: true, lp: lpStatus_(lpPath), next: row ? row[4] : '',
+    dupNote: String(o['検証状態'] || '').indexOf('重複の可能性') === 0 || (row && String(row[2]).indexOf('重複の可能性') >= 0) ? '重複の可能性：同じURL・メールの別の法人があります。確認するまで下書きは作れません' : '',
     statusLine: [String(o['次回行動']) === '初回連絡の再検討' ? '保留にしました（14日後に再検討）' : '', activityStatusLine_(String(o['法人ID']), now, acts)].filter(Boolean).join('／') };
 }
 /** 返信カード：返信シートの行から、画面に必要なものだけ（本文の全文は出さない。抜粋は PII を伏せたもの）。読むだけ */
@@ -3573,8 +3637,8 @@ var SIDEBAR_HTML_ = [
   'function statusLine(c){return c.statusLine?el("div",{cls:"status",text:c.statusLine}):null}',
   'function phoneBtn(c,msg){var x=el("button",{text:"電話した(結果入力)",type:"button"});x.onclick=function(){var r=prompt("結果を入力（担当者と話せた／不在・折返し／営業お断り／担当者不明／その他）");if(!r)return;var m=prompt("メモ（任意）")||"";call("sbPhone",[c.id,r,m],msg,function(x){if(x&&x.ok)load()})};return x}',
   'function card(c){var ta=el("textarea");ta.value=c.text||"";var msg=el("div",{cls:"msg"});var b=function(l,fn,g){return btn(l,fn,g,msg)};',
-  'var pill=c.lp&&!c.lp.ok?el("span",{cls:"pill warn",text:"LP未接続"}):null;var inv=c.decision==="要再確認"?el("div",{cls:"pill bad",text:"承認は無効：要再確認 "+(c.invalid||"")}):null;',
-  'var host=el("div",{cls:"card"},[el("h3",{text:c.title}),el("div",{cls:"meta",text:(c.priority?c.priority+" / ":"")+(c.gate?"ゲート "+c.gate+" / ":"")+"チャネル "+(c.channel||"未記録")+(c.deadline?" / 期限 "+c.deadline:"")+(c.decision?" / 判断 "+c.decision:"")}),inv,pill,statusLine(c),',
+  'var pill=c.lp&&!c.lp.ok?el("span",{cls:"pill warn",text:"LP未接続"}):null;var dp=c.dupNote?el("div",{cls:"pill warn",text:c.dupNote}):null;var inv=c.decision==="要再確認"?el("div",{cls:"pill bad",text:"承認は無効：要再確認 "+(c.invalid||"")}):null;',
+  'var host=el("div",{cls:"card"},[el("h3",{text:c.title}),el("div",{cls:"meta",text:(c.priority?c.priority+" / ":"")+(c.gate?"ゲート "+c.gate+" / ":"")+"チャネル "+(c.channel||"未記録")+(c.deadline?" / 期限 "+c.deadline:"")+(c.decision?" / 判断 "+c.decision:"")}),inv,pill,dp,statusLine(c),',
   'el("div",null,[el("b",{text:"なぜ今："}),el("span",{text:c.why})]),el("div",null,[el("b",{text:"根拠URL："}),link(c.url)]),',
   'el("div",{cls:"fact"},[el("b",{text:"確認できた事実"}),el("span",{cls:"note",text:"（"+c.factNote+"）"}),el("div",{text:c.fact})]),c.channelEvidence?el("div",{cls:"meta",text:"チャネルの根拠："+c.channelEvidence}):null,',
   'el("div",{cls:"hyp"},[el("b",{text:"仮説（先方には未確認）："}),el("div",{text:c.hypothesis||"（なし）"})]),ta,',

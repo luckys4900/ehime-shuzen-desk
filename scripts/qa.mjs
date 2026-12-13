@@ -25,12 +25,26 @@ const fail = (m) => { results.failures.push(m); };
 const ok = (m) => { results.checks.push(m); };
 
 
-// 文単位の検査（。で分ける）。未確認の対応範囲・見積形式の語を含む文に、ヘッジが無ければ、その文を返す
+// 文単位の検査（。で分ける）。未確認の対応範囲・見積形式の語を含む文に、ヘッジが無ければ、その文を返す。
+// ヘッジの語は、絶対の言い回し・速さの約束・内訳／お渡しの約束を免除しない（これらはヘッジがあっても失敗）
 const CLAIM_RES = [/小さな修繕/, /小修繕/, /[1１一]か所/, /水まわり|水回り/, /電気/, /照明/, /清掃/, /クリーニング/, /屋根/, /見積.*(?:分け|内訳|区分)|(?:分け|内訳|区分).*見積/];
 const HEDGE_RE = /対応可否|確認のうえ|ご相談ください/;
+const ABSOLUTE_RE = /必ず|確実に|絶対|どこでも|どこへでも|いつでも/;
+const SPEED_RE = /当日|翌日|翌週|即|すぐに伺|最短|\d+日以内/;
+const DELIVERABLE_RE = /内訳|お渡し/;
 export function unhedgedClaims(text) {
-  return String(text).split('。').map((x) => x.trim()).filter(Boolean).filter((x) => CLAIM_RES.some((r) => r.test(x)) && !HEDGE_RE.test(x));
+  return String(text).split('。').map((x) => x.trim()).filter(Boolean).filter((x) =>
+    ABSOLUTE_RE.test(x) || SPEED_RE.test(x) ||
+    (DELIVERABLE_RE.test(x) && !/施工パートナー/.test(x)) ||
+    (CLAIM_RES.some((r) => r.test(x)) && !HEDGE_RE.test(x)));
 }
+// 自己検査：ヘッジ語があっても、絶対・速さ・内訳／お渡しの約束は失敗する。条件つきの普通の文は通る
+for (const [s, want] of [
+  ['小さな修繕でも、確認のうえ必ず対応します', true], ['屋根の補修も対応可否を確認のうえ、すぐに伺います', true], ['確認のうえ、愛媛県のどこへでも伺います', true], ['ご相談ください。いつでもお電話を', true], ['対応可否を確認のうえ、確実に回答します', true],
+  ['対応可否を確認のうえ、当日中に回答します', true], ['ご相談ください。翌日にご連絡します', true], ['確認のうえ、翌週には伺えます', true], ['最短で対応します', true], ['確認のうえ3日以内に回答します', true],
+  ['施工前の写真と工事内容の内訳をお渡しします', true], ['内訳のご案内の方法は調整します', true], ['写真をお渡しします', true],
+  ['施工パートナーと確認のうえ、施工前の写真と工事内容の内訳をお渡しします', false], ['内訳つきの見積は、施工パートナーが確認のうえ提出します', false], ['屋根の補修は対応可否を確認のうえご案内します', false], ['まずはご相談ください', false]
+]) if (unhedgedClaims(s).length > 0 !== want) { fail(`unhedgedClaims self-test: ${s} → ${!want}`); }
 
 const browser = await chromium.launch();
 const linkSet = new Set();
