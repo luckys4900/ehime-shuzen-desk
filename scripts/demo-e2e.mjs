@@ -107,7 +107,8 @@ async function walk(vp, size) {
   flow = '7 案件→パートナーに割り当て';
   await measure('案件の割り振り（案件→割り当てる→確定）', async () => { await click(nav('案件'), '案件'); await shot('cases');
   const kcard = A.locator('.card').filter({ hasText: '練習不動産管理株式会社' }).first(); await kcard.waitFor();
-  await click(kcard.locator('button').filter({ hasText: '施工パートナーに割り当てる' }), '割り当てる'); await shot('assign-sheet'); await click(sheetBtn('割り当てる').last(), '割り当てる確定'); await toast(/割り当てました/); await shot('cases-assigned'); });
+  await click(kcard.locator('button').filter({ hasText: '施工パートナーに割り当てる' }), '割り当てる'); await shot('assign-sheet'); await A.locator('.sheet textarea').fill('外壁の塗装と屋根の雨漏りの点検（戸建て）');       // 問い合わせの文面ではなく、工事内容を書く
+  await click(sheetBtn('割り当てる').last(), '割り当てる確定'); await toast(/割り当てました/); await shot('cases-assigned'); });
 
   // ---- ザキさん視点 ----
   flow = '8 パートナー（ザキさん視点）';

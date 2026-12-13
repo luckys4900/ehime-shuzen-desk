@@ -65,6 +65,7 @@ export function createWorld() {
     const mock = globalThis.makeGasMock({ user: '', sharedBooks: A.mock.state.books, sheetIds: Object.values(PARTNER_SHEETS) });
     mock.state.props.PARTNER_EMAILS = PARTNER_EMAIL[d];
     mock.state.props.PARTNER_SHEET_ID = PARTNER_SHEETS[d];
+    mock.state.props.OWNER_EMAIL = 'admin@example.com';
     vm.createContext(mock.env);
     vm.runInContext(partnerSrc, mock.env);
     deployments[d] = { mock, env: mock.env };

@@ -600,6 +600,25 @@ export function runAdminTests(t0, assert) {
     assert.equal(String(x.rowsOf('案件')[0]['着工（work_start_at）']), String(first)); assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === 'パートナー提示の施工日程' && h['変更後'].includes(day(30))));
     partnerRow(x, { 回答ID: 'ANS-S-0003', 案件番号: no, 種別: '施工日程', 値: day(900), 日付: day(900) }); const r = x.J(x.env.adminPullPartner()); assert.equal(r.imported, 0); assert.match(r.details[0].error, /開始日が不正/);
   });
+  t('UX-v2 パートナー提示額 is visible: the case card carries proposedQuote and 次の対応「提示額を確認して見積にする」, home 次にやること lists it, it disappears once adopted; 成約 needs a quote; queue shows company names; replies / night steps in Japanese; 工事内容 prefill only with a trade keyword', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x); x.env.adminAssign(no, 'PTN-20261201-001', '', '不要', '');
+    partnerRow(x, { 回答ID: 'ANS-V2-0001', 案件番号: no, 種別: '対応可否', 値: '対応可' }); partnerRow(x, { 回答ID: 'ANS-V2-0002', 案件番号: no, 種別: '見積', 値: '480000', 金額: 480000 }); x.env.adminPullPartner();
+    let k = x.J(x.env.adminCases()).items[0]; assert.equal(k.quote, null); assert.equal(k.proposedQuote, 480000); assert.equal(k.next, '提示額を確認して見積にする');
+    const nx = x.J(x.env.adminHome()).next; assert.ok(nx.some((n) => n.label === 'パートナーの提示額を確認して見積にする' && n.screen === 'cases' && n.count === 1));
+    x.env.adminQuote(no, 480000); k = x.J(x.env.adminCases()).items[0]; assert.equal(k.proposedQuote, null); assert.notEqual(k.next, '提示額を確認して見積にする'); assert.ok(!x.J(x.env.adminHome()).next.some((n) => /提示額/.test(n.label)));
+    const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8');
+    for (const s of ['提示額を確認して見積にする', '先に見積を記録してください（成約は、記録した見積に対して行います）', '見積に採用済み：', '取り込み待ちのパートナー回答', '入金が \' + yen(-f.diff) + \' 少ない', '@media (max-width:520px){header.top .who{display:none}}', 'root.insertBefore(bulkRow(), list)', '表示中（\' + CH[cur] + \'）の文面を承認']) assert.ok(html.includes(s), s);
+    assert.equal(x.J(x.env.adminWon(no, 480000, '')).ok, true);                                                       // 見積があれば成約できる（サーバーは、見積なしの成約を元から拒否している）
+    const y = fresh(); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const n2 = caseOf(y); assert.equal(y.J(y.env.adminWon(n2, 100000, '')).ok, false);
+    const z = seeded(); z.env.adminEnqueueRevision('C-0001', 'email', '直して'); assert.equal(z.J(z.env.adminRevisionQueue()).items[0].companyName, '架空管理株式会社');
+    z.mock.seedRow('返信', { 返信ID: 'R-00077', 法人ID: 'C-0001', 受信日時: new Date(Date.UTC(2026, 11, 13, 6, 4)), 分類: '具体的な案件相談', 状態: '新着' }); const rp = z.J(z.env.adminReplies()).items.find((q) => q.id === 'R-00077'); assert.equal(rp.received, '2026年12月13日 15:04');
+    z.mock.seedRow('夜間処理', { run_id: 'r1', 開始: '2026/12/12 01:00:00', 終了: '2026/12/12 01:10:00', 状態: 'ok', 件数: 3, 追加: 0, 更新: 0, 無効化: 0, ステップ: JSON.stringify({ discover: { status: 'ok', detail: '', count: 3 }, pipeline: { status: 'ok', detail: '', count: 3 }, push: { status: 'ok', detail: '', count: 3 } }), 受信日時: new Date() });
+    assert.deepEqual(z.J(z.env.adminHome()).night.steps.map((s) => s.name), ['候補を探す', '評価する', '台帳へ取り込む']);
+    const w = fresh(); w.env.addCompany_({ 法人名: '架空管理株式会社' }); const n3 = caseOf(w); w.mock.book('sheet1').rows['案件'][0][w.mock.book('sheet1').hdr['案件'].indexOf('相談内容')] = '一度オンラインでお話を伺いたいです。';
+    assert.equal(w.J(w.env.adminCases()).items[0].workPrefill, ''); assert.equal(w.J(w.env.adminCases()).items.length, 1); setupPartner(w);
+    const ab = w.J(w.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '', undefined, '一度オンラインでお話を伺いたいです。')); assert.equal(ab.ok, false); assert.equal(ab.error, 'work_required');
+    assert.equal(w.J(w.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '', undefined, '屋根の雨漏り調査と補修')).ok, true);
+  });
   t('M3 the partner sheet gets only allowlisted, masked text before consent: unreadable 物件エリア is left EMPTY; phone with ー, kanji-numeral addresses, LINE IDs and 様／様方 names are masked', () => {
     const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); setupPartner(x);
     x.mock.seedRow('案件', { 案件番号: 'MAS-20261210-001', 会社名: '架空管理株式会社', ご担当者名: '山田 架空', 電話番号: "'05555550123", 物件住所: '', 物件エリア: '山田様方 0901234567 の裏手', 相談内容: '入居者の鈴木花子様（携帯 ０９０ー１２３４ー５６７８）宅、松山市架空町三丁目五番地十号。LINE ID: suzuki_hanako88 まで', 補足説明: '田中太郎様へ連絡。電話は090―1234―5678', 写真フォルダ: 'https://drive.example.com/folders/photoA', 営業段階: '案件相談', 法人ID: 'C-0001' });

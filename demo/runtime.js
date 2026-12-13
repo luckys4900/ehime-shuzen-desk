@@ -23,7 +23,7 @@
   admin.env.ScriptApp = { getProjectTriggers: function () { return []; }, deleteTrigger: function () {}, newTrigger: function () { return { timeBased: function () { return { everyMinutes: function () { return { create: function () {} }; } }; } }; } };
   // パートナー側は、同じスプレッドシートを自分（パートナー本人）の権限で開く別のスクリプト（別のプロパティ・別のユーザー）
   var pmock = root.makeGasMock({ user: PARTNER, sharedBooks: admin.state.books, sheetIds: sheetIds });
-  pmock.state.props.PARTNER_EMAILS = PARTNER; pmock.state.props.PARTNER_SHEET_ID = PSHEET;
+  pmock.state.props.PARTNER_EMAILS = PARTNER; pmock.state.props.PARTNER_SHEET_ID = PSHEET; pmock.state.props.OWNER_EMAIL = 'owner-demo@example.com';       // 完了写真の共有先として表示する管理者のアドレス（架空）
   var S = load(CODE.admin, admin.env), PS = load(CODE.partner, pmock.env);
 
   var version = Number(ls.get(VKEY) || 0);
