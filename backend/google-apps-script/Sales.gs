@@ -395,7 +395,7 @@ function validatePartnerAnswer_(a, assigned, master, now) {
   if (!by || by !== emailOf_(assigned.o['担当者メール'])) return { ok: false, reason: '回答者が担当者ではない' };
   var v = str_(a['値'], 300).trim(), memo = str_(a['メモ'], 1000).trim(), today = dayStr_(now), max = dayStr_(new Date(now.getTime() + 1100 * 86400000));
   var dateOk = function (s, notBefore) { var d = dateOnly_(s); return d && realDate_(d) && d >= (notBefore || '2020/01/01') && d <= max ? d : ''; };
-  var out = { ok: true, kind: kind, value: v, memo: memo };
+  var out = { ok: true, kind: kind, value: v, memo: memo, at: a['日時'] };
   if (memo.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(memo)) return { ok: false, reason: 'メモが長すぎる・制御文字' };
   if (kind === '対応可否') {
     if (P_FEAS.indexOf(v) < 0) return { ok: false, reason: '対応可否の値が不正' };
@@ -481,12 +481,27 @@ function syncPartnerConsent_(no, consent) {
   });
 }
 /** 検証済みの回答をマスター台帳へ反映する。段階は進めるだけ（成約・報酬請求・入金はパートナーからは変えられない） */
+/** 管理側がその項目を最後に更新した日時（判断履歴から）。無ければ null */
+function lastAdminUpdate_(no, fields) {
+  var last = null;
+  ((readTable_(HISTORY_SHEET) || { rows: [] }).rows).forEach(function (h) {
+    if (String(h.o['対象シート']) !== '案件' || String(h.o['対象ID']) !== String(no) || fields.indexOf(String(h.o['項目'])) < 0) return;
+    var d = leaseTime_(h.o['日時']); if (d && (!last || d.getTime() > last.getTime())) last = d;
+  });
+  return last;
+}
 function applyPartnerAnswer_(r, no, id, now) {
   var f = findCaseRow_(no), nowS = nowStr_(now), who = 'パートナー取込', note = function (t) { appendCaseMemo_(no, 'パートナー回答（' + r.kind + '）：' + t); };
   var setCol = function (h, v) { var g = findCaseRow_(no); if (g) setCaseCell_(g, h, v); };
   if (r.kind === '対応可否') { setCol('対応可否回答（feasibility_at）', nowS); note(r.value + (r.memo ? '／' + r.memo : '')); if (r.value !== '対応不可') advanceCaseStage_(no, '施工側確認', who, 'パートナーの回答'); }
   else if (r.kind === '現地確認日') { setCol('現調日確定（site_visit_scheduled_at）', r.date); note(r.date + (r.memo ? '／' + r.memo : '')); advanceCaseStage_(no, '現地調査', who, 'パートナーが現地調査日を登録'); }
-  else if (r.kind === '見積') { var up = updateCaseFields_(no, { '見積金額': r.amount }); if (!up.ok) return up; setCol('見積提出（quote_at）', nowS); note(r.amount + '円（税抜）' + (r.memo ? '／' + r.memo : '') + '＝見積の候補。管理画面で確認する'); advanceCaseStage_(no, '見積提出', who, 'パートナーが見積を入力'); }
+  else if (r.kind === '見積') {
+    var lastAdmin = lastAdminUpdate_(no, ['見積金額', '訂正：見積金額']), at = leaseTime_(r.at);
+    if (lastAdmin && (!at || at.getTime() <= lastAdmin.getTime())) {                 // パートナーの値のほうが古い：管理側の新しい値を守る（上書きしない）
+      recordHistory_('案件', no, 'パートナー提示額', '', r.amount + '円（管理側の新しい値 ' + f.row.o['見積金額'] + '円を維持）', 'パートナー取込', '回答 ' + id + ' は管理側の更新より古いため、反映しない', now);
+      return { ok: true, kept: true };
+    }
+    var up = updateCaseFields_(no, { '見積金額': r.amount }); if (!up.ok) return up; setCol('見積提出（quote_at）', nowS); note(r.amount + '円（税抜）' + (r.memo ? '／' + r.memo : '') + '＝見積の候補。管理画面で確認する'); advanceCaseStage_(no, '見積提出', who, 'パートナーが見積を入力'); }
   else if (r.kind === '施工日程') { setCol('着工（work_start_at）', r.date); note('開始 ' + r.date + (r.endDate ? '・完了予定 ' + r.endDate : '') + (r.memo ? '／' + r.memo : '')); }
   else if (r.kind === '進捗') {
     if (r.value === '発注済') { if (!String(f.row.o['発注（ordered_at）'] || '').trim()) setCol('発注（ordered_at）', nowS); }
@@ -529,7 +544,8 @@ function pullPartnerResponses_(now) {
       var ap = applyPartnerAnswer_(v, no, id, now);
       if (!ap.ok) return fail('反映できません（' + (ap.error || '') + (ap.fields ? '：' + ap.fields.join('、') : '') + '）');
       hist.push({ o: { '項目': 'パートナー回答 ' + id } });
-      mark('取込済'); res.imported++;
+      if (ap.kept) recordHistory_('案件', no, 'パートナー回答 ' + id, '', '見積（管理側の値を優先）', 'パートナー取込', '回答の取り込み（反映せず）', now);
+      mark(ap.kept ? '取込済（管理側の新しい値を優先）' : '取込済'); res.imported++; if (ap.kept) res.kept = (res.kept || 0) + 1;
     });
   });
   if (res.imported || res.errors) logHistory_('案件', 'PARTNER', 'パートナー回答の取込', '', res.imported + '件取込・' + res.errors + '件エラー', 'パートナー用シートからの取り込み', now);

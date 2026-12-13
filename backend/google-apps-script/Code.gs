@@ -509,10 +509,13 @@ function nextSeqId_(prefix, width) {
   return prefix + '-' + pad_(n, width);
 }
 
+var LOCK_DEPTH_ = 0;     // 同じ実行の中で、ロックを持ったまま別の withLock_ を呼んでも、待たない・二重に取らない（入れ子を許す）
 function withLock_(fn) {
+  if (LOCK_DEPTH_ > 0) { LOCK_DEPTH_++; try { return fn(); } finally { LOCK_DEPTH_--; } }
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
-  try { return fn(); } finally { lock.releaseLock(); }
+  LOCK_DEPTH_ = 1;
+  try { return fn(); } finally { LOCK_DEPTH_ = 0; lock.releaseLock(); }
 }
 
 // ---------- 判断履歴（判断・承認者・営業段階・再連絡禁止・除外を変えたら必ず1行残す） ----------

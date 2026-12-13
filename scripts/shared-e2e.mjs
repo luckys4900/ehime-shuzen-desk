@@ -519,13 +519,15 @@ await step('A-14', 'サーバー', '数式注入（台帳・パートナー両�
 
 // ============================ 未使用経路の確認（使い捨ての別サーバー内の世界で。共有データを汚さない） ============================
 await step('B-1', '(別の世界)', '管理プロジェクトの、末尾が _ でない関数のうち、管理者判定（requireRole_）を持たないもの（スプレッドシートのサイドバー・メニュー用）を、ザキさん／部外者が呼ぶ', '管理プロジェクトのデプロイ（アクセス＝自分のみ）で守られる前提。コード単体でも拒否されるのが望ましい', async () => {
-  const w2 = createWorld(); const names = [...w2.adminPublic].filter((n) => !/^admin[A-Z]/.test(n) && n !== 'doGet');
+  const ALLOW_B1 = { onOpen: '単純トリガー。スプレッドシートを開いたときにメニューを作るだけ（データを返さない）。メニューの項目に当たる関数は、すべて管理者判定つき' };       // 許可リスト（理由つき）：失敗として数えない
+  const w2 = createWorld(); const names = [...w2.adminPublic].filter((n) => !/^admin[A-Z]/.test(n) && n !== 'doGet' && !(n in ALLOW_B1));
   const open = [];
   for (const n of names) {
     if (/^(setup|setupSales|onOpen|show\w+|run\w+|install\w+|remove\w+|buildTodayActions|stampLeadDecisions)$/.test(n)) { /* メニュー専用：UIが無い環境では例外になるので呼ぶ */ }
     for (const who of [ZAKI, STRANGER]) { const r = w2.rpc('admin', '', who, n, []); if (!(r.ok === false && /権限|ログイン/.test(r.error))) { open.push(n + (r.ok ? '(成功)' : '(' + r.error.slice(0, 20) + ')')); break; } }
   }
   assert.deepEqual(open, [], '管理者判定なしで実行できる公開関数 ' + open.length + '件: ' + open.join(', '));
+  return '許可リストの例外（失敗に数えない）：' + Object.entries(ALLOW_B1).map(([k, v]) => k + '＝' + v).join('／') + '。それ以外の公開関数 ' + names.length + '件は、ザキさん・部外者から拒否された';
 }, { finding: true, pending: true });
 
 

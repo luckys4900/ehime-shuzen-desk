@@ -151,11 +151,22 @@ function followups_(ctx) {
   });
   return out.sort(function (a, b) { return b.overdueDays - a.overdueDays || sortByRank_(a, b); });
 }
+/** 案件の版：段階・金額・担当・同意・日付・メモの長さから作る（どれかが変わると変わる）。管理側の書き込みは、画面が読んだ版と違えば拒否する */
+function caseVersion_(o) { return [o['営業段階'], o['見積金額'], o['成約金額'], o['成約'], o['施工パートナーID'], o['顧客同意(共有)'], o['発注（ordered_at）'], o['完了（completed_at）'], String(o['メモ'] || '').length].map(function (v) { return v === undefined || v === null ? '' : (Object.prototype.toString.call(v) === '[object Date]' ? v.getTime() : String(v)); }).join('|'); }
+/** 版の検査を、書き込みと同じロックの中で行う（ロックを取ってから案件の行を読み直し、版を比べ、同じ版のときだけ書く）。expectedVersion を省略したときは検査しない（サーバー側の呼び出しとの互換） */
+function withVersion_(no, expected, fn) {
+  if (expected === undefined || expected === null || expected === '') return fn();
+  return withLock_(function () {
+    var f = findCaseRow_(str_(no, 60));
+    if (f && caseVersion_(f.row.o) !== String(expected)) return res_(fail_('version_conflict', '他の更新があります。再読み込みしてください'));
+    return fn();
+  });
+}
 function caseView_(r, ctx, coById) {
   var o = r.o, c = coById[String(o['法人ID'])] || {}, st = String(o['営業段階'] || '');
   var next = { '案件相談': '施工パートナーに割り当てる', '施工側確認': 'パートナーの回答を待つ（取り込みボタンで確認）', '現地調査': 'パートナーの見積を待つ', '見積提出': '見積の返事を確認し、成約か失注を記録する', '成約': '施工の完了を確認して「施工完了」にする', '施工完了': '報酬を作る', '報酬請求': '入金を記録する', '報酬入金': '完了', '失注': '' }[st] || '';
   var fee = ctx.fees.filter(function (f) { return String(f.o['案件ID']) === String(o['案件番号']) && String(f.o['状態']) !== '取消'; })[0];
-  return { no: String(o['案件番号']), company: String(c['法人名'] || o['会社名'] || ''), companyId: String(o['法人ID'] || ''), area: String(o['物件エリア'] || ''), stage: st, next: next, partnerId: String(o['施工パートナーID'] || ''), consent: truthy_(o['顧客同意(共有)']), quote: o['見積金額'] === '' ? null : Number(o['見積金額']), won: truthy_(o['成約']), amount: o['成約金額'] === '' ? null : Number(o['成約金額']),
+  return { version: caseVersion_(o), no: String(o['案件番号']), company: String(c['法人名'] || o['会社名'] || ''), companyId: String(o['法人ID'] || ''), area: String(o['物件エリア'] || ''), stage: st, next: next, partnerId: String(o['施工パートナーID'] || ''), consent: truthy_(o['顧客同意(共有)']), quote: o['見積金額'] === '' ? null : Number(o['見積金額']), won: truthy_(o['成約']), amount: o['成約金額'] === '' ? null : Number(o['成約金額']),
     wonDate: dayOrBlank_(o['発注（ordered_at）']), completedAt: dayOrBlank_(o['完了（completed_at）']), memo: cardTrunc_(String(o['メモ'] || ''), 400), consultation: cardTrunc_(String(o['相談内容'] || ''), 120), feeId: fee ? String(fee.o['報酬ID']) : '', received: dayOrBlank_(o['受付日時']), service: String(o['サービス'] || '') };
 }
 function dayOrBlank_(v) { var d = cellDate_(v); return d ? dayStr_(d) : ''; }
@@ -415,14 +426,17 @@ function adminCaseDetail(caseNo) {
   v.card = buildCaseCard_(String(o['案件番号']), '').text; v.mask = '案件カードは会社名・連絡先を載せない形です';
   return plain_({ ok: true, item: v });
 }
-function adminStage(caseNo, stage, reason) {
+function adminStage(caseNo, stage, reason, expectedVersion) {
   requireRole_('ADMIN');
+  return withVersion_(caseNo, expectedVersion, function () {
   if (['成約', '施工完了', '報酬請求', '報酬入金'].indexOf(str_(stage, 20)) >= 0) return res_(fail_('stage_order', '「' + stage + '」への変更は、金額などを記録するボタン（成約にする・施工完了にする・報酬）から行います'));
   return res_(moveCaseStage_(str_(caseNo, 60), str_(stage, 30), reason, currentUser_()));
+  });
 }
 function caseClosedForEdit_(st) { return STAGE_ORDER_.indexOf(st) >= STAGE_ORDER_.indexOf('成約') || st === '失注'; }
-function adminQuote(caseNo, amount, date) {
+function adminQuote(caseNo, amount, date, expectedVersion) {
   requireRole_('ADMIN');
+  return withVersion_(caseNo, expectedVersion, function () {
   var no = str_(caseNo, 60), now = new Date(), f = findCaseRow_(no);
   if (!f) return res_(fail_('not_found', '案件が見つかりません'));
   if (caseClosedForEdit_(String(f.row.o['営業段階']))) return res_(fail_('closed', 'この案件は成約・完了（または失注）しているため、見積は直接変えられません。直すときは「訂正」から、理由を書いて行います'));
@@ -433,10 +447,12 @@ function adminQuote(caseNo, amount, date) {
   advanceCaseStage_(no, '見積提出', currentUser_(), '見積を記録');
   logHistory_('案件', no, '見積金額', f.row.o['見積金額'], yen_(amount), '見積を記録', now);
   return res_({ ok: true });
+  });
 }
 /** 成約：記録済みの見積（見積提出の段階）が必要。成約金額が見積と違うときは理由が必須（履歴に残る） */
-function adminWon(caseNo, amount, date, reason) {
+function adminWon(caseNo, amount, date, reason, expectedVersion) {
   requireRole_('ADMIN');
+  return withVersion_(caseNo, expectedVersion, function () {
   var no = str_(caseNo, 60), now = new Date(), f = findCaseRow_(no);
   if (!f) return res_(fail_('not_found', '案件が見つかりません'));
   var st = String(f.row.o['営業段階']), quote = yen_(f.row.o['見積金額']);
@@ -456,16 +472,20 @@ function adminWon(caseNo, amount, date, reason) {
   if (!mv.ok) return res_(mv);
   logHistory_('案件', no, '成約金額', f.row.o['成約金額'], amt, '成約を記録（成約日 ' + d + '・見積 ' + quote + '円' + (amt !== quote ? '・差異の理由：' + why : '') + '）', now);
   return res_({ ok: true });
+  });
 }
-function adminLost(caseNo, reason) {
+function adminLost(caseNo, reason, expectedVersion) {
   requireRole_('ADMIN');
+  return withVersion_(caseNo, expectedVersion, function () {
   var no = str_(caseNo, 60), r = moveCaseStage_(no, '失注', str_(reason, 300).trim() || '', currentUser_());
   if (!str_(reason, 300).trim()) return res_(fail_('invalid', '失注の理由を入れてください'));
   if (r.ok && !r.unchanged) closePartnerCase_(no, '失注');
   return res_(r);
+  });
 }
-function adminCompleted(caseNo, date) {
+function adminCompleted(caseNo, date, expectedVersion) {
   requireRole_('ADMIN');
+  return withVersion_(caseNo, expectedVersion, function () {
   var no = str_(caseNo, 60), f = findCaseRow_(no);
   if (!f) return res_(fail_('not_found', '案件が見つかりません'));
   if (String(f.row.o['営業段階']) !== '成約' || yen_(f.row.o['成約金額']) === null || !truthy_(f.row.o['成約'])) return res_(fail_('contract_required', '施工完了にできるのは、成約（成約金額あり）の案件だけです'));
@@ -475,9 +495,10 @@ function adminCompleted(caseNo, date) {
   var r = moveCaseStage_(no, '施工完了', '施工の完了を確認', currentUser_());
   if (r.ok) closePartnerCase_(no, '完了');
   return res_(r);
+  });
 }
 /** 訂正：成約・完了した案件の見積・成約金額・日付・段階を直す唯一の入口。理由が必須（履歴に残る） */
-function adminCorrect(caseNo, field, newValue, reason) { requireRole_('ADMIN'); var r = correctCase_(str_(caseNo, 60), str_(field, 20), newValue, reason, new Date()); if (r.ok && field === '営業段階' && str_(newValue, 20) === '失注') closePartnerCase_(str_(caseNo, 60), '失注'); return res_(r); }
+function adminCorrect(caseNo, field, newValue, reason, expectedVersion) { requireRole_('ADMIN'); return withVersion_(caseNo, expectedVersion, function () { var r = correctCase_(str_(caseNo, 60), str_(field, 20), newValue, reason, new Date()); if (r.ok && field === '営業段階' && str_(newValue, 20) === '失注') closePartnerCase_(str_(caseNo, 60), '失注'); return res_(r); }); }
 function adminImportMeetingReport(companyId, text) {
   requireRole_('ADMIN');
   var r = importMeetingReport_(str_(text, 20000), str_(companyId, 20), { now: new Date() });
@@ -489,7 +510,7 @@ function adminMetrics() { requireRole_('ADMIN'); return plain_({ ok: true, metri
 
 // ---- 施工パートナー連携 ----
 function adminPartnerStatus() { requireRole_('ADMIN'); return plain_(Object.assign({ ok: true }, partnerStatus_())); }
-function adminAssign(caseNo, partnerId, deadline, siteVisit, memo) { requireRole_('ADMIN'); return res_(assignCaseToPartner_(str_(caseNo, 60), { partnerId: partnerId, deadline: deadline, siteVisit: siteVisit, memo: memo }, new Date())); }
+function adminAssign(caseNo, partnerId, deadline, siteVisit, memo, expectedVersion) { requireRole_('ADMIN'); return withVersion_(caseNo, expectedVersion, function () { return res_(assignCaseToPartner_(str_(caseNo, 60), { partnerId: partnerId, deadline: deadline, siteVisit: siteVisit, memo: memo }, new Date())); }); }
 function adminPullPartner() { requireRole_('ADMIN'); return res_(pullPartnerResponses_(new Date())); }
 function adminInstallTriggers() { requireRole_('ADMIN'); installPartnerPullTrigger_(); try { installOutreachSyncTrigger(); } catch (e) { /* メニュー専用の呼び出しは対象外 */ } return { ok: true }; }
 

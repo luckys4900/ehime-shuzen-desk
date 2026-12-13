@@ -497,6 +497,60 @@ export function runAdminTests(t0, assert) {
     x.mock.book(PARTNER_SHEET).rows['担当案件'] = x.mock.book(PARTNER_SHEET).rows['担当案件'].map((r2) => r2.slice(0, 13));
     assert.equal(x.J(x.env.closePartnerCase_(no, '完了')).ok, true);
   });
+  t('an older partner value never overwrites a newer admin value (quote): the admin value stays, the partner value is recorded as パートナー提示額; a newer partner value is applied', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x); x.env.adminAssign(no, 'PTN-20261201-001', '', '不要', '');
+    partnerRow(x, { 回答ID: 'ANS-old-quote-0001', 案件番号: no, 種別: '見積', 値: '480000', 金額: 480000, 日時: '2026/12/12 10:00:00' });
+    assert.equal(x.J(x.env.adminQuote(no, 520000)).ok, true);                                   // 管理側が、あとから 520,000 円を記録
+    const r = x.J(x.env.adminPullPartner()); assert.equal(r.imported, 1); assert.equal(r.kept, 1);
+    assert.equal(x.rowsOf('案件')[0]['見積金額'], 520000);
+    assert.equal(x.rowsOf('回答', PARTNER_SHEET)[0]['取込状態'], '取込済（管理側の新しい値を優先）');
+    const h = x.rowsOf('判断履歴').find((r2) => r2['項目'] === 'パートナー提示額'); assert.match(h['変更後'], /480000円.*520000円/); assert.match(h['理由'], /古いため/);
+    x.mock.book(PARTNER_SHEET).rows['回答'][0][x.env.P_ANS_HEADERS.indexOf('取込状態')] = '未取込'; assert.equal(x.J(x.env.adminPullPartner()).imported, 0);                   // 二重には処理しない
+    partnerRow(x, { 回答ID: 'ANS-new-quote-0002', 案件番号: no, 種別: '見積', 値: '500000', 金額: 500000, 日時: '2099/01/01 00:00:00' });
+    assert.equal(x.J(x.env.adminPullPartner()).kept || 0, 0); assert.equal(x.rowsOf('案件')[0]['見積金額'], 500000);                                           // 管理側の更新より新しい回答は反映する
+    // 成約後に古い見積が届いても、台帳（成約金額・報酬）は動かない
+    const y = fresh(); const n2 = wonCase(y); setupPartner(y); y.env.adminAssign(n2, 'PTN-20261201-001', '', '不要', ''); y.env.adminCompleted(n2); y.env.adminFeeCreate(n2);
+    partnerRow(y, { 回答ID: 'ANS-old-quote-0003', 案件番号: n2, 種別: '見積', 値: '480000', 金額: 480000 }); y.env.adminPullPartner();
+    assert.equal(y.rowsOf('案件')[0]['成約金額'], 1200000); assert.equal(y.rowsOf('報酬台帳')[0]['成約金額(税抜)'], 1200000);
+  });
+  t('optimistic concurrency on admin writes: the case version is returned on read; a stale expectedVersion is rejected with 他の更新があります。再読み込みしてください; omitting it still works', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x);
+    const ver = () => x.J(x.env.adminCases()).items.find((k) => k.no === no).version, v0 = ver();
+    assert.ok(v0.length > 3); assert.equal(ver(), v0);
+    assert.equal(x.J(x.env.adminQuote(no, 1200000, '2026/12/10', v0)).ok, true); const v1 = ver(); assert.notEqual(v1, v0);
+    const MSG = '他の更新があります。再読み込みしてください';
+    const calls = [() => x.env.adminQuote(no, 1300000, '', v0), () => x.env.adminWon(no, 1200000, '', '', v0), () => x.env.adminStage(no, '現地調査', '', v0), () => x.env.adminCompleted(no, '', v0), () => x.env.adminAssign(no, 'PTN-20261201-001', '', '要', '', v0), () => x.env.adminCorrect(no, '見積金額', 1, '古い画面からの訂正', v0), () => x.env.adminLost(no, '理由があります', v0)];
+    for (const c of calls) { const r = x.J(c()); assert.equal(r.ok, false); assert.equal(r.error, 'version_conflict'); assert.equal(r.message, MSG); }
+    assert.equal(x.rowsOf('案件')[0]['見積金額'], 1200000); assert.equal(stageOf(x, no), '見積提出'); assert.ok(!x.mock.book(PARTNER_SHEET).rows['担当案件'] || x.mock.book(PARTNER_SHEET).rows['担当案件'].length === 0);   // 何も書かれていない
+    assert.equal(x.J(x.env.adminWon(no, 1200000, '2026/12/12', '', v1)).ok, true);             // 最新の版なら通る
+    assert.equal(x.J(x.env.adminQuote(no, 5)).error, 'closed');                                   // 版を省略しても、サーバー側の検査は働く（互換）
+    const v2 = ver(); assert.equal(x.J(x.env.adminCompleted(no, '', v2)).ok, true);
+    const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8');
+    for (const s of ['k.version', 'version_conflict', '他の更新があります。再読み込みしてください', '再読み込み']) assert.ok(html.includes(s), s);
+    assert.match(html, /disabled: closedCase/);                                                     // 閉じた案件では、担当変更・共有のボタンは押せない
+    assert.match(html, /if \(k\.partnerId\) row\.appendChild\(h\('button', \{ class: 'grow', text: '担当を変更・同意後の情報を共有（割り当てる）'/);
+  });
+  t('the version check runs INSIDE the same lock as the write (re-read after acquiring the lock); two writers with the same expectedVersion: the first wins, the second is rejected; nested locks do not deadlock', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x);
+    let held = 0, acquires = 0; const events = [], realLock = x.env.LockService.getScriptLock;
+    x.env.LockService.getScriptLock = () => { const l = realLock(); return { waitLock: (n) => { held++; acquires++; l.waitLock(n); }, releaseLock: () => { held--; l.releaseLock(); } }; };
+    const realVer = x.env.caseVersion_; x.env.caseVersion_ = (o) => { events.push(held); return realVer(o); };
+    const ver = () => x.J(x.env.adminCases()).items.find((k) => k.no === no).version; events.length = 0;
+    const v0 = ver(); events.length = 0;
+    // 同じ版を持った2人の書き手が、続けて書く：1人目は通り、2人目は拒否される（書き込みの前に、ロックの中で版を読み直す）
+    const a = x.J(x.env.adminQuote(no, 1200000, '2026/12/10', v0)), b = x.J(x.env.adminQuote(no, 1500000, '2026/12/10', v0));
+    assert.equal(a.ok, true); assert.equal(b.ok, false); assert.equal(b.error, 'version_conflict'); assert.equal(b.message, '他の更新があります。再読み込みしてください');
+    assert.equal(x.rowsOf('案件')[0]['見積金額'], 1200000);
+    assert.ok(events.length >= 2 && events.every((h) => h >= 1), '版の検査がロックの外で行われた：' + events.join(','));      // 検査のたびにロックを持っている
+    // 入れ子のロック（版の検査のロックの中で、書き込み関数が再びロックを取る）でも固まらず、ロックは1回だけ取って必ず手放す
+    acquires = 0; held = 0; const v1 = ver(); acquires = 0;
+    assert.equal(x.J(x.env.adminWon(no, 1200000, '2026/12/12', '', v1)).ok, true); assert.equal(acquires, 1); assert.equal(held, 0);
+    // 2人目が古い版でパートナー割り当て・訂正・完了をしても拒否され、何も書かれない
+    for (const c of [() => x.env.adminAssign(no, 'PTN-20261201-001', '', '要', '', v1), () => x.env.adminCorrect(no, '成約金額', 1000000, '古い画面からの訂正', v1), () => x.env.adminCompleted(no, '', v1)]) assert.equal(x.J(c()).error, 'version_conflict');
+    assert.equal(held, 0); assert.equal(x.rowsOf('案件')[0]['成約金額'], 1200000);
+    // 例外で終わってもロックを手放す
+    x.env.LockService.getScriptLock = realLock; assert.throws(() => x.env.withLock_(() => { throw new Error('x'); }), /x/); assert.equal(x.env.withLock_(() => 'ok'), 'ok');
+  });
   t('the admin screen offers 担当を変更・同意後の情報を共有 and 訂正, and states the photo sharing rule (no link-sharing); the code never sets Drive sharing', () => {
     const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8');
     for (const s of ['担当を変更・同意後の情報を共有', '金額・日付・段階を訂正', '「リンクを知っている全員」には絶対にしない', '担当パートナーのGoogleアカウントだけを指定して共有']) assert.ok(html.includes(s), s);

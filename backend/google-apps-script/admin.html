@@ -116,7 +116,11 @@ function call(name) {
 }
 function act(promise, okMsg, after) {
   return promise.then(function (r) {
-    if (r && r.ok === false) { toast(r.message || 'できませんでした', true); return r; }
+    if (r && r.ok === false) {
+      toast(r.message || 'できませんでした', true);
+      if (r.error === 'version_conflict') { var old = main.querySelector('.conflict'); if (old) old.remove(); main.insertBefore(h('div', { class: 'status warn conflict', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: '他の更新があります。再読み込みしてください' })), h('button', { class: 'primary', text: '再読み込み', onclick: render })), main.firstChild); }
+      return r;
+    }
     if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg);
     if (after) return after(r);
     return r;
@@ -481,16 +485,17 @@ function caseCard(k, d) {
   card.appendChild(h('p', { class: 'muted', text: k.consultation })); card.appendChild(h('p', null, h('b', { text: '次の対応：' }), k.next || '—'));
   card.appendChild(h('p', { class: 'muted', text: '見積 ' + yen(k.quote) + '／成約 ' + yen(k.amount) + (k.partnerId ? '／担当 ' + k.partnerId : '') + (k.consent ? '／顧客同意あり' : '') }));
   var row = h('div', { class: 'row' });
-  if (k.stage === '失注') return card;
+  var closedCase = k.stage === '失注' || k.stage === '報酬入金';
+  if (k.partnerId) row.appendChild(h('button', { class: 'grow', text: '担当を変更・同意後の情報を共有（割り当てる）', disabled: closedCase, onclick: function () { assignSheet(k, d.partners); } }));
+  if (k.stage === '失注') { card.appendChild(row); return card; }
   if (k.stage === '案件相談' || (k.stage === '施工側確認' && !k.partnerId)) row.appendChild(h('button', { class: 'primary grow', text: '施工パートナーに割り当てる', onclick: function () { assignSheet(k, d.partners); } }));
-  if (['施工側確認', '現地調査', '見積提出'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow', text: '見積を記録', onclick: function () { amountSheet('見積を記録（税抜）', k.quote, function (v, dt) { return call('adminQuote', k.no, v, dt); }, '見積を記録しました'); } }));
-  if (['見積提出', '現地調査'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: k.stage === '見積提出' ? 'primary grow' : 'grow', text: '成約にする', onclick: function () { amountSheet('成約にする（成約金額・税抜）', k.quote, function (v, dt, rs) { return call('adminWon', k.no, v, dt, rs); }, '成約にしました', true); } }));
-  if (k.stage === '成約') row.appendChild(h('button', { class: 'primary grow', text: '施工完了にする', onclick: function () { confirmSheet('施工完了にする', ['施工の完了を確認しましたか？ 完了日は今日になります。'], '施工完了にする', function () { act(call('adminCompleted', k.no, ''), '施工完了にしました', render); }); } }));
+  if (['施工側確認', '現地調査', '見積提出'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow', text: '見積を記録', onclick: function () { amountSheet('見積を記録（税抜）', k.quote, function (v, dt) { return call('adminQuote', k.no, v, dt, k.version); }, '見積を記録しました'); } }));
+  if (['見積提出', '現地調査'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: k.stage === '見積提出' ? 'primary grow' : 'grow', text: '成約にする', onclick: function () { amountSheet('成約にする（成約金額・税抜）', k.quote, function (v, dt, rs) { return call('adminWon', k.no, v, dt, rs, k.version); }, '成約にしました', true); } }));
+  if (k.stage === '成約') row.appendChild(h('button', { class: 'primary grow', text: '施工完了にする', onclick: function () { confirmSheet('施工完了にする', ['施工の完了を確認しましたか？ 完了日は今日になります。'], '施工完了にする', function () { act(call('adminCompleted', k.no, '', k.version), '施工完了にしました', render); }); } }));
   if (k.stage === '施工完了') row.appendChild(h('button', { class: 'primary grow', text: '報酬を作る', onclick: function () { go('fees'); } }));
   if (['報酬請求', '報酬入金'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow', text: '売上・報酬へ', onclick: function () { go('fees'); } }));
-  if (k.partnerId && k.stage !== '報酬入金') row.appendChild(h('button', { class: 'grow', text: '担当を変更・同意後の情報を共有', onclick: function () { assignSheet(k, d.partners); } }));
   if (['成約', '施工完了', '報酬請求', '報酬入金'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow', text: '金額・日付・段階を訂正', onclick: function () { correctSheet(k); } }));
-  if (['案件相談', '施工側確認', '現地調査', '見積提出'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow danger', text: '失注にする', onclick: function () { sheet('失注の理由', function (close) { var t = textInput('text', '', '理由（必須）'); return h('div', null, t, h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'primary danger grow', text: '失注にする', onclick: function () { close(); act(call('adminLost', k.no, t.value), '失注にしました', render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close }))); }); } }));
+  if (['案件相談', '施工側確認', '現地調査', '見積提出'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow danger', text: '失注にする', onclick: function () { sheet('失注の理由', function (close) { var t = textInput('text', '', '理由（必須）'); return h('div', null, t, h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'primary danger grow', text: '失注にする', onclick: function () { close(); act(call('adminLost', k.no, t.value, k.version), '失注にしました', render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close }))); }); } }));
   card.appendChild(row); return card;
 }
 function amountSheet(title, def, fn, okMsg, withReason) {
@@ -503,7 +508,7 @@ function correctSheet(k) {
   sheet('訂正する（成約・完了した案件）', function (close) {
     var fieldSel = h('select', { 'aria-label': '訂正する項目' }, ['見積金額', '成約金額', '成約日', '完了日', '営業段階'].map(function (x) { return h('option', { value: x, text: x }); })), v = textInput('text', '', '新しい値（金額は数字だけ／日付は yyyy-mm-dd／段階は名前）'), why = textInput('text', '', '訂正の理由（必須・履歴に残ります）');
     return h('div', null, h('p', { class: 'muted', text: '成約・完了した案件の金額や段階は、ここからだけ直せます。変更前・変更後・あなたの名前・理由が履歴に残ります。報酬がある場合は、自動で再計算するか「要再計算」の印を付けます。' }), field('項目', fieldSel), field('新しい値', v), field('理由', why),
-      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '訂正する', onclick: function () { close(); act(call('adminCorrect', k.no, fieldSel.value, v.value.replace(/-/g, fieldSel.value.indexOf('日') >= 0 ? '/' : '-'), why.value), function (r) { return '訂正しました' + (r.fee ? '（' + r.fee + '）' : ''); }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '訂正する', onclick: function () { close(); act(call('adminCorrect', k.no, fieldSel.value, v.value.replace(/-/g, fieldSel.value.indexOf('日') >= 0 ? '/' : '-'), why.value, k.version), function (r) { return '訂正しました' + (r.fee ? '（' + r.fee + '）' : ''); }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
   });
 }
 function assignSheet(k, partners) {
@@ -513,7 +518,7 @@ function assignSheet(k, partners) {
     var sv = h('select', { 'aria-label': '現地調査' }, h('option', { value: '要', text: '現地調査は必要' }), h('option', { value: '不要', text: '現地調査は不要' }));
     var memo = textInput('text', '', '管理者メモ（任意・個人情報は書かない）');
     return h('div', null, h('p', { class: 'muted', text: '案件は、会社名・連絡先を伏せた形で、その協力会社のパートナー用シートに書かれます。' + (k.consent ? '顧客の同意があるため、写真フォルダのリンクも書かれます。' : '顧客の同意がまだのため、写真フォルダのリンクは書かれません。') }), h('p', { class: 'status warn', text: '写真は、顧客の同意後に、Driveのフォルダの共有設定で、担当パートナーのGoogleアカウントだけを指定して共有してください（「リンクを知っている全員」には絶対にしない）。このシステムはDriveの共有設定を変えません。' }), field('協力会社', s), field('回答期限', dl), field('現地調査', sv), field('メモ', memo),
-      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '割り当てる', onclick: function () { close(); act(call('adminAssign', k.no, s.value, sl(dl.value), sv.value, memo.value), function (r) { return r.reassigned ? '割り当てを更新しました' : '割り当てました'; }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'primary grow', text: '割り当てる', onclick: function () { close(); act(call('adminAssign', k.no, s.value, sl(dl.value), sv.value, memo.value, k.version), function (r) { return r.reassigned ? '割り当てを更新しました' : '割り当てました'; }, render); } }), h('button', { class: 'grow', text: 'やめる', onclick: close })));
   });
 }
 SCREENS.cases = function () {
