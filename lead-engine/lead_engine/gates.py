@@ -22,6 +22,8 @@ def evaluate(item, cls, cap, ctx):
         res.append(('deadline', FAIL, f'期限切れ {deadline}'))
     else:
         res.append(('deadline', PASS, deadline or '期限の記載なし'))
+    if item.get('finding_status') == '不明':
+        res.append(('status', PENDING, '募集中かどうか不明（状態=不明）'))
     # 3 official sales / application route
     reg = ctx.get('registry')
     official = bool(reg and reg.match_url(item.get('source_url', '')))

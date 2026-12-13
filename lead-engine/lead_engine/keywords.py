@@ -1,6 +1,8 @@
 """Keyword tables (Japanese). Rules come first; the optional LLM only refines (never decides go/no-go)."""
 import re
 
+PARTNER_RE = re.compile(r'(?:協力|外注|取引|パートナー)(?:業者|会社|企業|先)様?[^。\n]{0,10}(?:募集|公募)')
+CLOSED_RE = re.compile(r'受付終了|受付を終了|受付は終了|募集終了|募集を終了|募集は終了|終了しました|終了いたしました|締め?切りました|締め?切り済|締切済|期限が経過|期限経過|【終了】')
 PARTNER_WORDS = ['協力業者募集', '協力会社募集', '協力施工業者', '協力業者', '協力会社', 'パートナー企業の募集', 'パートナー募集', '外注先募集', '施工パートナー募集', '見積参加会社募集', '見積参加業者']
 TENDER_WORDS = ['入札', '公告', '見積合わせ', '見積り合わせ', '見積参加', '小規模修繕', '公募', '指名競争', '随意契約']
 JOB_WORDS = ['求人', '採用情報', '従業員募集', 'スタッフ募集', '社員募集', '正社員', 'パート募集', 'アルバイト', '職人募集', '中途採用', '新卒採用', '採用募集']
@@ -20,6 +22,10 @@ TRADE_KEYWORDS = [
 CORE_AREAS = ['松山市', '松前町', '伊予市', '東温市', '砥部町']
 CASE_AREAS = ['今治市']
 _AREA_RE = re.compile(r'((?:愛媛県)?[一-龥]{2,4}[市町村])')
+
+
+def partner_hits(text):
+    return has_any(text, PARTNER_WORDS) + [m.group(0) for m in PARTNER_RE.finditer(text)]
 
 
 def has_any(text, words):

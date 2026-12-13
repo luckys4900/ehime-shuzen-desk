@@ -8,7 +8,8 @@ import os
 import re
 
 from .common import col, find_dates, item_id, nfkc, read_csv, read_jsonl, append_jsonl, today
-from .keywords import areas_in
+from .keywords import areas_in, partner_hits
+from .registry import first_url
 
 QUALWIN_RE = re.compile(r'【資格申請】|資格審査申請|資格申請|入札参加資格.{0,6}(?:定期|随時)(?:申請|受付)|(?:定期|随時)(?:申請|受付)|等級格付')
 
@@ -26,7 +27,7 @@ def items_from_findings(path, ref=None):
     ref = ref or today()
     items = []
     for r in read_csv(path):
-        title, quote, url = col(r, '工種'), col(r, '原文引用'), col(r, '情報源URL')
+        title, quote, url = col(r, '工種'), col(r, '原文引用'), first_url(col(r, '情報源URL'))
         if not (title and url and quote):
             continue
         cond, qual = col(r, '募集条件'), col(r, '応募資格')
@@ -35,7 +36,7 @@ def items_from_findings(path, ref=None):
         qwin = is_qualification_window(title, cond)
         in_title = areas_in(title)
         basis_area = in_title or areas_in(col(r, '所在地'))
-        kind = 'qualification_window' if qwin else ('tender' if re.search(r'入札|見積|公告|公募', text) else 'recruitment')
+        kind = 'qualification_window' if qwin else ('recruitment' if partner_hits(text) else 'tender' if re.search(r'入札|見積|公告|公募', text) else 'recruitment')
         items.append(dict(
             item_id=item_id(url, title, deadline), kind=kind, title=title, org=col(r, '発注元'), area=basis_area,
             area_source='text' if in_title else ('org_address' if basis_area else ''),

@@ -164,24 +164,66 @@ class GateAndPriorityTests(DataDirTest):
 
 
 class FindingsTests(DataDirTest):
-    def test_live_findings_ingest(self):
+    def ingest(self):
         import shutil
         shutil.copy(os.path.join(FIX, 'live-findings.csv'), os.path.join(self.dd, 'live-findings.csv'))
         self.registry([self.reg_row('SRC-E1', 'http://127.0.0.1:1/fake/')])
         r = findings.ingest(self.dd, env=self.env)
-        self.assertEqual(r['items'], 3)
-        self.assertEqual(findings.ingest(self.dd, env=self.env)['items'], 0)     # idempotent
         pipeline.run(self.dd, env=self.env, use_llm=False)
-        q = {x['title'][:6]: x for x in self.queue()}
-        self.assertEqual(len(self.queue()), 2)                                  # the expired one is level 0
-        qual = next(x for x in self.queue() if x['category'] == 'qualification_window')
-        self.assertEqual(qual['priority'], 'B')
-        self.assertIn('案件ではない', qual['next_action'])
+        return r
+
+    def test_live_findings_ingest(self):
+        r = self.ingest()
+        self.assertEqual(r['items'], 7)
+        self.assertEqual(findings.ingest(self.dd, env=self.env)['items'], 0)     # idempotent
+        self.assertEqual(len(self.queue()), 5)
         case = next(x for x in self.queue() if x['category'] == 'open_case')
-        self.assertEqual(case['priority'], 'S1')
-        self.assertEqual(case['deadline'], '2027-01-10')
+        self.assertEqual((case['priority'], case['deadline']), ('S1', '2027-01-10'))
         self.assertEqual(case['raw_quote'], '壁面修繕工事の一般競争入札を公告します。提出期限 令和9年1月10日')
-        self.assertEqual(self.read_csv('pipeline-rejected.csv')[0]['reason'], 'expired')
+
+    def test_partner_recruitment_without_trade_is_s2_pending_not_irrelevant(self):
+        self.ingest()
+        rej = {r['title'][:12]: r['reason'] for r in self.read_csv('pipeline-rejected.csv')}
+        self.assertNotIn('不明（工種の記載なし。', rej)
+        p = next(x for x in self.queue() if x['category'] == 'partner_recruitment')
+        self.assertEqual((p['priority'], p['gate_status'], p['demand_level']), ('S2', '確認待ち', '3'))
+        self.assertIn('trade:確認待ち', p['gate_reasons'])
+        self.assertEqual(p['source_url'], 'http://127.0.0.1:1/fake/partner/')       # trailing note text is not part of the URL
+
+    def test_negation_in_title_does_not_flip_recruitment(self):
+        it = mk_item('取引先（パートナー企業）の募集', '不明（工種の記載なし。発注案件ではなく取引先（パートナー企業）の募集） 新しいパートナー企業様を募集しております。', kind='recruitment')
+        c = classify_rules(it, T)
+        self.assertEqual((c['category'], c['demand_level']), ('partner_recruitment', 3))
+        for phrase in ['協力会社募集', 'パートナー企業の募集', '取引先募集', '協力業者を募集']:
+            self.assertEqual(classify_rules(mk_item(phrase, phrase, kind='recruitment'), T)['category'], 'partner_recruitment', phrase)
+        self.assertEqual(classify_rules(mk_item('地域おこし協力隊員募集', '地域おこし協力隊員募集 修繕'), T)['category'] != 'partner_recruitment', True)
+
+    def test_closed_and_expired_status_are_level0(self):
+        self.ingest()
+        rej = {r['reason'] for r in self.read_csv('pipeline-rejected.csv')}
+        self.assertEqual(rej, {'expired'})
+        self.assertEqual(len(self.read_csv('pipeline-rejected.csv')), 2)             # 期限切れ（過去期限）と 受付終了
+        self.assertFalse(any('受付終了' in q['raw_quote'] for q in self.queue()))
+        for txt in ['受付終了', '募集は終了しました', '締め切りました', '期限経過']:
+            c = classify_rules(mk_item('x', '【資格申請】入札参加資格 修繕 ' + txt, kind='qualification_window'), T)
+            self.assertEqual((c['demand_level'], c['level_reason']), (0, 'expired'), txt)
+        # a 状態=期限切れ row is level 0 even when the text itself looks open
+        c = classify_rules(mk_item('x', '壁面修繕 入札公告', finding_status='期限切れ'), T)
+        self.assertEqual(c['demand_level'], 0)
+
+    def test_unknown_status_is_pending_and_qualification_windows_stay_b(self):
+        self.ingest()
+        qw = [x for x in self.queue() if x['category'] == 'qualification_window']
+        self.assertEqual(len(qw), 3)
+        self.assertTrue(all(x['priority'] == 'B' and x['priority'] != 'S1' for x in qw))
+        unk = next(x for x in qw if 'unknown' in x['source_url'])
+        self.assertEqual(unk['gate_status'], '確認待ち')
+        self.assertIn('status:確認待ち', unk['gate_reasons'])
+        dated = next(x for x in qw if x['deadline'])
+        self.assertEqual((dated['deadline'], dated['urgency']), ('2026-12-21', '通常'))
+        self.assertIn('締切 2026-12-21', dated['why_now'])
+        anytime = next(x for x in qw if 'anytime' in x['source_url'])
+        self.assertEqual(anytime['deadline'], '')
 
 
 class DiscoverTests(DataDirTest):

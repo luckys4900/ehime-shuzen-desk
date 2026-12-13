@@ -4,7 +4,7 @@ import re
 
 from .common import find_dates, nfkc
 from .findings import is_qualification_window
-from .keywords import (INJECTION_RE, JOB_WORDS, PARTNER_WORDS, REFUSAL_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any, trades_in)
+from .keywords import (CLOSED_RE, INJECTION_RE, partner_hits, JOB_WORDS, PARTNER_WORDS, REFUSAL_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any, trades_in)
 
 FACILITY_RE = re.compile(r'賃貸管理|不動産管理|ビル管理|マンション管理|施設管理|ファシリティ|建物管理|管理会社|プロパティマネジメント')
 DEMAND_RE = re.compile(r'修繕計画|改修予定|修繕予定|工事予定|発注予定|大規模修繕|長期修繕|修繕積立')
@@ -16,13 +16,14 @@ def text_of(item):
 
 def classify_rules(item, today, refused=False):
     text = nfkc(text_of(item))
-    partner, tender, job, repair = has_any(text, PARTNER_WORDS), has_any(text, TENDER_WORDS), has_any(text, JOB_WORDS), has_any(text, REPAIR_WORDS)
+    partner, tender, job, repair = partner_hits(text), has_any(text, TENDER_WORDS), has_any(text, JOB_WORDS), has_any(text, REPAIR_WORDS)
     is_job = bool(job) and not partner
     qwin = item.get('kind') == 'qualification_window' or is_qualification_window(item.get('title', ''), text[:300])
     trades = trades_in(text) or []
     area = item.get('area') or areas_in(text)
     deadline = item.get('deadline', '')
-    expired = bool(deadline) and deadline < today.isoformat()
+    closed_text = bool(CLOSED_RE.search(text))
+    expired = (bool(deadline) and deadline < today.isoformat()) or item.get('finding_status') == '期限切れ' or closed_text
     refusal = has_any(text, REFUSAL_WORDS)
     hits = dict(partner=partner, tender=tender, job=job, repair=repair)
     notes = []

@@ -1101,9 +1101,9 @@ t('TODAY_ACTIONS: zero case shows 「該当なし（0件）」 in every section 
   const r = J(env.buildTodayActions());
   assert.equal(r.ok, true);
   const g = grid(grids['TODAY_ACTIONS']); const txt = gridText(grids['TODAY_ACTIONS']);
-  for (const sec of ['今日営業するべき上位5件', '現在募集中の案件（S1）', '新たに発見した協力業者募集（S2）', '新規営業候補', 'ザキさんへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち']) assert.ok(txt.includes(sec + '（0件）'), sec);
-  assert.equal(g.filter((row) => row[0] === '該当なし（0件）').length, 7);
-  assert.equal(g.length, 1 + 7 * 3);                                                                  // 題名 + 各節（見出し・列名・該当なし）
+  for (const sec of ['今日営業するべき上位5件', '現在募集中の案件（S1）', '新たに発見した協力業者募集（S2）', '新規営業候補', '資格申請の受付（案件ではない・施工側への準備連絡）', 'ザキさんへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち']) assert.ok(txt.includes(sec + '（0件）'), sec);
+  assert.equal(g.filter((row) => row[0] === '該当なし（0件）').length, 8);
+  assert.equal(g.length, 1 + 8 * 3);                                                                  // 題名 + 各節（見出し・列名・該当なし）
   assert.ok(g.every((row) => row[7] === '' || row[7] === 'ID'));                                      // IDのあるデータ行は無い
   const e2 = makeEnv({ bare: true }); assert.equal(J(e2.env.buildTodayActions()).ok, true);          // シートが何も無くても落ちない
 });
@@ -1150,6 +1150,20 @@ t('TODAY_ACTIONS: top 5 = gate pass leads + due companies only (fewer when fewer
   const t1 = g2.find((x) => x[7] === 'L-00000000000111');
   assert.ok(t1[5].startsWith('営業文面：あり')); assert.equal(t1[6], '電話台本：https://docs.example.invalid/d/1');
   assert.equal(g2.length, g.length);
+});
+t('TODAY_ACTIONS: 資格申請 windows are a separate preparatory section (nearest deadline first), never in the top 5 / S1 / new-candidate lists', () => {
+  const { env, grids } = makeEnv(); env.setupSales();
+  const q = (n, o) => lead({ item_id: 'L-00000000000' + n + n + n, priority: 'B', category: 'qualification_window', gate_status: 'pass', title: '【資格申請】架空' + n, ...o });
+  const csv = leadCsv([q(1, { deadline: '' }), q(2, { deadline: '2027-01-05' }), q(3, { deadline: '2026-12-21' }), q(4, { deadline: '2020-01-01' }), lead({ item_id: 'L-00000000000999', priority: 'S1', gate_status: 'pass', title: '本物の案件' })]);
+  assert.equal(J(env.importLeadsFromCsv_(csv, {}, new Date())).added, 5);
+  env.buildTodayActions();
+  const g = grid(grids['TODAY_ACTIONS']);
+  const sec = (a, b) => { const i = g.findIndex((x) => x[0].startsWith(a)); return g.slice(i + 2, b ? g.findIndex((x) => x[0].startsWith(b)) : undefined).map((x) => x[7]); };
+  assert.deepEqual(sec('資格申請の受付', 'ザキさんへの確認待ち'), ['L-00000000000333', 'L-00000000000222', 'L-00000000000111']);   // 期限切れは出ない・期限なしは最後
+  assert.ok(g.find((x) => x[7] === 'L-00000000000333')[4].includes('締切 2026-12-21'));
+  assert.deepEqual(sec('今日営業するべき上位5件', '現在募集中の案件'), ['L-00000000000999']);
+  assert.deepEqual(sec('現在募集中の案件', '新たに発見した'), ['L-00000000000999']);
+  assert.deepEqual(sec('新規営業候補', '資格申請の受付'), ['該当なし（0件）'].map(() => '').slice(0, 1));
 });
 t('TODAY_ACTIONS: 施工側確認 cases, 返信・見積・成約待ち and 報酬請求・入金待ち come from 案件 / 法人 / 報酬台帳', () => {
   const { env, grids, post } = makeEnv(); env.setupSales(); env.props_().setProperty('FEE_RATE', '0.07');

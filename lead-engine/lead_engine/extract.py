@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 from .common import find_dates, host_key, item_id, nfkc, norm_company
-from .keywords import (JOB_WORDS, PARTNER_WORDS, RELEVANT_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any)
+from .keywords import (JOB_WORDS, PARTNER_WORDS, partner_hits, RELEVANT_WORDS, REPAIR_WORDS, TENDER_WORDS, areas_in, has_any)
 
 BLOCK_TAGS = {'p', 'li', 'tr', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'dd', 'dt', 'ul', 'ol', 'table', 'body', 'header', 'footer', 'main'}
 SKIP_TAGS = {'script', 'style', 'noscript', 'template', 'iframe', 'svg', 'head'}
@@ -95,7 +95,7 @@ def rss_entries(text):
 
 def classify_kind(text):
     """Coarse item kind from keywords: recruitment | tender | '' (decided by the pipeline classifier later)."""
-    if has_any(text, PARTNER_WORDS):
+    if partner_hits(text):
         return 'recruitment'
     if has_any(text, TENDER_WORDS):
         return 'tender'
@@ -174,7 +174,7 @@ def items_from_page(page_url, data, fetched_at, ref, source_id='', route='', org
         kw_links = [(x, h) for x, h in links if x and any(w in x for w in RELEVANT_WORDS)]
         pick = (kw_links or [(x, h) for x, h in links if x] or [(None, None)])[0]
         title = rss_title or pick[0] or t[:60]
-        if not has_any(t, PARTNER_WORDS + TENDER_WORDS + JOB_WORDS):
+        if not (partner_hits(t) or has_any(t, TENDER_WORDS + JOB_WORDS)):
             # plain repair mention: only a company signal if a company name is present
             m = ORG_RE.search(t)
             if not m:

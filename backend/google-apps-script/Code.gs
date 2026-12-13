@@ -1255,6 +1255,7 @@ function runStampLeadDecisions() { return showResult_('判断日時の記録', s
 // ---- TODAY_ACTIONS（1画面の「今日やること」。既存シートの行だけから作り、行を創作しない） ----
 var TODAY_COLS = 8;
 var PRIORITY_RANK_ = { S1: 0, S2: 1, S3: 2, A: 4, B: 5 };
+function isQualWindow_(o) { return String(o.category || '') === 'qualification_window'; }   // 資格申請の受付：案件ではない（準備連絡として別枠）
 function leadOpen_(o) { return ['保留', '除外'].indexOf(String(o['判断'] || '')) < 0; }
 function leadNotExpired_(o, todayStr) {
   var raw = o.deadline, d = Object.prototype.toString.call(raw) === '[object Date]' ? dueDay_(raw) : String(raw || '').replace(/-/g, '/');
@@ -1305,7 +1306,7 @@ function buildTodayActions() {
     var undecided = openLeads.filter(function (r) { return !r.o['判断']; });
     // 1. 今日営業するべき上位5件：gate=pass のリード（判断が除外・保留でない）＋ 次回行動日が今日以前の法人。5件に満たなければ、そのまま少なく出す
     var cand = [];
-    openLeads.filter(function (r) { return r.o.gate_status === 'pass'; }).forEach(function (r) { cand.push({ rank: PRIORITY_RANK_[r.o.priority], key: String(r.o.deadline || '9999'), row: leadRow_(r) }); });
+    openLeads.filter(function (r) { return r.o.gate_status === 'pass' && !isQualWindow_(r.o); }).forEach(function (r) { cand.push({ rank: PRIORITY_RANK_[r.o.priority], key: String(r.o.deadline || '9999'), row: leadRow_(r) }); });
     companies.forEach(function (r) {
       var due = dueDay_(r.o['次回行動日']);
       if (!due || due > today || String(r.o['営業段階']) === '失注' || /^yes$/i.test(String(r.o['除外'] || ''))) return;
@@ -1314,14 +1315,22 @@ function buildTodayActions() {
     cand.sort(function (a, b) { return a.rank !== b.rank ? a.rank - b.rank : (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
     section('今日営業するべき上位5件', cand.map(function (c) { return c.row; }), 5);
     section('現在募集中の案件（S1）', sortLeads_(openLeads.filter(function (r) { return r.o.priority === 'S1'; })).map(function (r) { return leadRow_(r); }));
-    section('新たに発見した協力業者募集（S2）', sortLeads_(undecided.filter(function (r) { return r.o.priority === 'S2'; })).map(function (r) { return leadRow_(r); }));
-    section('新規営業候補', sortLeads_(undecided.filter(function (r) { return ['S3', 'A', 'B'].indexOf(r.o.priority) >= 0; })).map(function (r) { return leadRow_(r); }));
+    section('新たに発見した協力業者募集（S2）', sortLeads_(undecided.filter(function (r) { return r.o.priority === 'S2' && !isQualWindow_(r.o); })).map(function (r) { return leadRow_(r); }));
+    section('新規営業候補', sortLeads_(undecided.filter(function (r) { return ['S3', 'A', 'B'].indexOf(r.o.priority) >= 0 && !isQualWindow_(r.o); })).map(function (r) { return leadRow_(r); }));
+    // 資格申請の受付（案件ではない）：施工パートナーへの準備連絡。期限があるものを期限の近い順に（期限なし・随時は後ろ）
+    var qual = openLeads.filter(function (r) { return isQualWindow_(r.o); }).sort(function (a, b) {
+      var da = String(a.o.deadline || '9999'), db = String(b.o.deadline || '9999');
+      return da < db ? -1 : da > db ? 1 : a.n - b.n;
+    });
+    section('資格申請の受付（案件ではない・施工側への準備連絡）', qual.map(function (r) {
+      return leadRow_(r, '施工側へ資格申請の受付を共有する' + (r.o.deadline ? '（締切 ' + r.o.deadline + '）' : '（期限の記載なし）'));
+    }));
     // 5. ザキさんへの確認待ち：施工側確認の案件／工種で確認待ちのリード／判断が「施工側確認」のリード
     var zaki = [];
     cases.filter(function (r) { return String(r.o['営業段階']) === '施工側確認'; }).forEach(function (r) {
       zaki.push(['案件／施工側確認', String(r.o['案件番号'] || '') + ' ' + String(r.o['物件エリア'] || ''), '営業段階が「施工側確認」', '', '施工パートナーに対応可否を確認する', '', '', r.o['案件番号'] || '']);
     });
-    leads.filter(function (r) { return r.o.gate_status !== 'fail' && leadNotExpired_(r.o, today) && String(r.o['判断']) !== '除外' && (String(r.o['判断']) === '施工側確認' || (r.o.gate_status === '確認待ち' && /(^|\| )trade:/.test(String(r.o.gate_reasons || '')))); })
+    leads.filter(function (r) { return !isQualWindow_(r.o) && r.o.gate_status !== 'fail' && leadNotExpired_(r.o, today) && String(r.o['判断']) !== '除外' && (String(r.o['判断']) === '施工側確認' || (r.o.gate_status === '確認待ち' && /(^|\| )trade:/.test(String(r.o.gate_reasons || '')))); })
       .forEach(function (r) { zaki.push(leadRow_(r, '工種を確認する：' + String(r.o.gate_reasons || ''))); });
     section('ザキさんへの確認待ち', zaki);
     // 6. 返信・見積・成約待ち
