@@ -103,7 +103,7 @@ function evalView_(ev) {
   if (!ev) return null;
   var sc = {};
   PROSPECT_SCORE_COLS_.forEach(function (k) { sc[k] = ev[k]; });
-  return { runDate: String(ev['実行日']), gate: String(ev['ゲート']), total: ev['合計'], rank: String(ev['優先順位'] || ''), scores: sc, reason: String(ev['営業する理由'] || ''), hypothesis: String(ev['需要仮説'] || ''), evidenceUrl: String(ev['根拠URL'] || ''), confirmedAt: String(ev['確認日'] || ''), facts: String(ev['確認済み事実'] || ''), guess: String(ev['推測'] || ''), unknowns: String(ev['未確定事項'] || ''), channel: String(ev['推奨チャネル'] || ''), lp: String(ev['推奨LP'] || '') };
+  return { runDate: String(ev['実行日']), gate: String(ev['ゲート']), total: ev['合計'], rank: String(ev['優先順位'] || ''), scores: sc, reason: String(ev['営業する理由'] || ''), hypothesis: String(ev['需要仮説'] || ''), evidenceUrl: String(ev['根拠URL'] || ''), confirmedAt: String(ev['確認日'] || ''), facts: String(ev['確認済み事実'] || ''), guess: String(ev['推測'] || ''), unknowns: String(ev['未確定事項'] || ''), channel: String(ev['推奨チャネル'] || ''), lp: String(ev['推奨LP'] || ''), rankNote: String(ev['順位変更の記録'] || ''), rankCompare: (function () { try { return ev['順位比較'] ? JSON.parse(String(ev['順位比較'])) : null; } catch (e) { return null; } })() };
 }
 /** 会社1社の画面データ（一覧用の軽い版 detail=false／詳細・カード用 detail=true） */
 function companyView_(c, ctx, detail) {
@@ -188,7 +188,9 @@ function caseView_(r, ctx, coById) {
   var fee = ctx.fees.filter(function (f) { return String(f.o['案件ID']) === String(o['案件番号']) && String(f.o['状態']) !== '取消'; })[0];
   var qv = o['見積金額'] === '' ? null : Number(o['見積金額']), pq = ['施工側確認', '現地調査', '見積提出'].indexOf(st) >= 0 ? proposedQuote_(o['案件番号'], qv, ctx.hist) : null;
   if (pq !== null) next = '提示額を確認して見積にする';
-  return { proposedQuote: pq, version: caseVersion_(o), no: String(o['案件番号']), company: String(c['法人名'] || o['会社名'] || ''), companyId: String(o['法人ID'] || ''), area: String(o['物件エリア'] || ''), stage: st, next: next, partnerId: String(o['施工パートナーID'] || ''), consent: truthy_(o['顧客同意(共有)']), quote: o['見積金額'] === '' ? null : Number(o['見積金額']), won: truthy_(o['成約']), amount: o['成約金額'] === '' ? null : Number(o['成約金額']),
+  var holdR = caseHoldReason_(o); if (holdR) next = '保留：' + holdR;
+  var dts = (ctx.tasks || []).filter(function (x) { return String(x.o['案件番号']) === String(o['案件番号']) && String(x.o['状態']) === '未完了'; }).map(function (x) { return { id: String(x.o['タスクID']), partnerName: String(x.o['パートナー名']), folderUrl: String(x.o['フォルダURL']), reason: String(x.o['理由']) }; });
+  return { driveTasks: dts, individual: { flag: truthy_(o['個人物件']), excluded: /^対象外/.test(String(o['対象区分'] || '')), checks: INDIV_CHECKS_.map(function (c) { return { key: c[0], label: c[1], ok: truthy_(o[c[0]]) }; }), hold: holdR }, proposedQuote: pq, version: caseVersion_(o), no: String(o['案件番号']), company: String(c['法人名'] || o['会社名'] || ''), companyId: String(o['法人ID'] || ''), area: String(o['物件エリア'] || ''), stage: st, next: next, partnerId: String(o['施工パートナーID'] || ''), consent: truthy_(o['顧客同意(共有)']), quote: o['見積金額'] === '' ? null : Number(o['見積金額']), won: truthy_(o['成約']), amount: o['成約金額'] === '' ? null : Number(o['成約金額']),
     wonDate: dayOrBlank_(o['発注（ordered_at）']), completedAt: dayOrBlank_(o['完了（completed_at）']), memo: cardTrunc_(String(o['メモ'] || ''), 400), consultation: cardTrunc_(String(o['相談内容'] || ''), 120), work: cardTrunc_(String(o['相談内容'] || ''), 200), workPrefill: extractTrades_(String(o['相談内容'] || '')).length ? cardTrunc_(String(o['相談内容'] || ''), 200) : '', partnerName: partnerLabel_(o['施工パートナーID']), feeId: fee ? String(fee.o['報酬ID']) : '', partnerCompleted: st === '成約' && !String(o['完了（completed_at）'] || '').trim() && (ctx.hist || []).some(function (h) { return String(h.o['対象シート']) === '案件' && String(h.o['対象ID']) === String(o['案件番号']) && String(h.o['項目']) === 'パートナー完了報告日'; }), received: dayOrBlank_(o['受付日時']), service: String(o['サービス'] || '') };
 }
 /** パートナーの表示名（IDではなく、屋号） */
@@ -245,6 +247,7 @@ function setupItems_() {
     { key: 'OUTREACH_APPROVERS', label: '承認する人', need: 'optional', set: has('OUTREACH_APPROVERS') || adminEmails_().length > 0, shown: p('OUTREACH_APPROVERS'), why: 'ログイン中のアカウントが承認者になります（追加の人だけ登録）' },
     { key: 'OUTREACH_DAILY_CAP', label: '上限・保管期間', need: 'optional', set: true, shown: '1日の下書き上限 ' + prop_('OUTREACH_DAILY_CAP', '5') + '件／重複を避ける日数 ' + prop_('OUTREACH_DEDUPE_DAYS', '90') + '日／写真の保管 ' + (p('PHOTO_RETENTION_MONTHS') || '未設定'), why: '既定のままでも使えます' },
     { key: 'ANTHROPIC_API_KEY', label: 'AI実行方式（手動編集／PC・Claude Code／クラウドAI）', need: 'optional', set: true, shown: aiSettings_().modeLabel + '／クラウドAI方式：' + (has('ANTHROPIC_API_KEY') ? 'APIキー登録済み' : '未設定（APIキー未登録）') + '（' + AI_UNVERIFIED + '）／定時自動実行：無効（公式な確認待ち）', why: '既定は手動編集方式です。承認・下書き・営業管理・案件・パートナー連携は、AIなしで使えます。ただし、文面を自分で直したあとは、監査に通るまで承認できません（監査は「PC・Claude Code方式」で依頼するか、「クラウドAI方式」で行います。手動編集方式では、直した文面を監査する手段がありません。直す前の合格した版に戻すことはできます）' },
+    { key: 'SEND_PREREQS', label: '送付の前提条件', need: 'required', set: sendPrereqState_(new Date()).allOk, shown: sendPrereqState_(new Date()).allOk ? 'すべて確認済み' : '未確認：' + sendPrereqState_(new Date()).missing.join('・'), why: 'すべて確認するまで、送信の記録・下書きの作成はできません（承認はできます）。1項目ずつ確認した日付を入れます' },
     { key: 'QUEUE_TOKEN', label: '修正依頼キューの合言葉', need: 'optional', set: p('QUEUE_TOKEN').length >= MIN_LEAD_TOKEN, shown: tail('QUEUE_TOKEN'), why: 'PCのClaude Codeで文面を直すときに使います（費用はかかりません）' },
     { key: 'PARTNER_SHEETS', label: '施工パートナーのシート', need: 'required', set: has('PARTNER_SHEETS'), shown: has('PARTNER_SHEETS') ? partnerSheetList_().length + '社分を登録' : '', why: '協力会社ごとに、パートナー用のスプレッドシートを用意して、名前・メール・シートのURLを登録します', tech: 'スクリプト プロパティ PARTNER_SHEETS（{"メール":"シートID"} の形で保存されます）' }
   ];
@@ -269,7 +272,9 @@ function adminHome() {
   var payWait = cx.fees.filter(function (f) { return ['未請求', '請求済', '差異あり'].indexOf(String(f.o['状態'])) >= 0; }).length;
   var night = nightView_(now), counts = { tasks: tasks.length + legacy, replies: replies, followups: fu.length, partner: pst.pending, cases: wait, pay: payWait, blockers: bl.length, bulk: bulk };
   var cosH = byKey_(T_('法人'), '法人ID'), proposedN = cx.cases.filter(function (r) { return caseView_(r, cx, cosH).proposedQuote !== null; }).length;
+  var openTaskN = T_(TASK_SHEET).filter(function (r) { return String(r.o['状態']) === '未完了'; }).length;
   var next = [];
+  if (openTaskN) next.push({ label: 'Driveの写真フォルダの共有を解除する（忘れないように）', screen: 'cases', count: openTaskN });
   if (night.tone !== 'ok') next.push({ label: '夜間処理を確認する（' + night.label + '）', screen: 'night', count: 0 });
   if (replies) next.push({ label: '新しい返信を読む', screen: 'replies', count: replies });
   if (proposedN) next.push({ label: 'パートナーの提示額を確認して見積にする', screen: 'cases', count: proposedN });
@@ -280,6 +285,7 @@ function adminHome() {
   if (toWon) next.push({ label: '見積の返事を確認して成約・失注を記録', screen: 'quotes', count: toWon });
   if (toFee) next.push({ label: '報酬を作る', screen: 'fees', count: toFee });
   if (payWait) next.push({ label: '報酬の請求・入金を確認', screen: 'fees', count: payWait });
+  var prs = sendPrereqState_(now); if (!prs.allOk) next.push({ label: '送付の前提条件を確認する（未確認：' + prs.missing.length + '件）', screen: 'setup', count: prs.missing.length });
   if (bl.length) next.push({ label: '初期設定の未確定事項', screen: 'setup', count: bl.length });
   return plain_({ ok: true, user: currentUser_(), night: night, counts: counts, next: next, blockers: bl.slice(0, 3), blockerTotal: bl.length, feeRateSet: !!String(prop_('FEE_RATE', '')).trim(), generatedAt: nowStr_(now) });
 }
@@ -294,12 +300,34 @@ function adminToday() {
   return plain_({ ok: true, tasks: tasks.map(function (v) { v.openChannels = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch]; }); return v; }), leads: leads, phoneChoices: PHONE_RESULT_CHOICES, limit: limitFromProp_('OUTREACH_DAILY_CAP', 5) });
 }
 
+/** 営業の流れの件数と、それぞれの分母。「送付可能（今）」が0のときは、理由を1行で返す */
+function funnel_(cx) {
+  var evs = cx.evals, ids = Object.keys(evs), gateOk = ids.filter(function (id) { return String(evs[id]['ゲート']) === 'PASS'; });
+  var ranked = gateOk.map(function (id) { return { id: id, rank: String(evs[id]['優先順位'] || ''), total: Number(evs[id]['合計']) || 0 }; }).sort(function (a, b) { return rankKey_(a.rank) - rankKey_(b.rank) || b.total - a.total; });
+  var started = {}; cx.acts.forEach(function (r) { if (['下書き作成', '発信記録'].indexOf(String(r.o['結果'])) >= 0 && String(r.o['送信状態']) !== '取消') started[String(r.o['法人ID'])] = true; });
+  var msgTotal = 0, msgPass = 0, sendable = 0, au = cx.audits.latest, co = {};
+  cx.companies.forEach(function (r) { co[String(r.o['法人ID'])] = r.o; });
+  var did = function (cid, ch) { return cx.acts.some(function (r) { return String(r.o['法人ID']) === cid && String(r.o['送信状態']) !== '取消' && (ch === 'email' ? String(r.o['結果']) === '下書き作成' : ch === 'form' ? (String(r.o['手段']) === 'フォーム' && String(r.o['結果']) === '発信記録') : String(r.o['手段']) === '電話'); }); };
+  var pre = sendPrereqProblem_(cx.now), stopOf = {};
+  Object.keys(au).forEach(function (cid) {
+    Object.keys(au[cid]).forEach(function (ch) {
+      var a = au[cid][ch]; msgTotal++; if (String(a.o['状態']) === '合格') msgPass++;
+      var c = co[cid]; if (!c || String(a.o['承認']) !== '承認済み' || did(cid, ch)) return;
+      if (!(cid in stopOf)) stopOf[cid] = isBlockedCo_(c) || !!outreachStopReason_(c, cx.acts, cx.replies, cx.cases, cx.now);
+      if (!stopOf[cid] && !pre) sendable++;
+    });
+  });
+  var bulk = bulkCandidates_().items.length, approvedOpen = 0;
+  Object.keys(au).forEach(function (cid) { Object.keys(au[cid]).forEach(function (ch) { if (String(au[cid][ch].o['承認']) === '承認済み') approvedOpen++; }); });
+  return { companies: { evaluated: ids.length, gateOk: gateOk.length, priority: Math.min(20, gateOk.length), reserve: Math.max(0, Math.min(10, gateOk.length - 20)), started: Object.keys(started).length },
+    messages: { total: msgTotal, passed: msgPass, bulk: bulk, approved: approvedOpen, sendable: sendable }, sendableReason: sendable === 0 ? (pre || (approvedOpen === 0 ? '承認済みの文面がまだありません（承認は、送信ではありません）' : '承認済みの文面は、すべて送付済みか、連絡できない会社のものです')) : '' };
+}
 /** 営業先の一覧（軽い版。絞り込みは画面側） */
 function adminProspects() {
   requireRole_('ADMIN');
   var cx = ctx_(new Date());
   var items = cx.companies.map(function (r) { return companyView_(r.o, cx, false); }).sort(function (a, b) { return (b.hasEval - a.hasEval) || sortByRank_(a, b); });
-  return plain_({ ok: true, items: items, waves: WAVES, stages: COMPANY_STAGES });
+  return plain_({ ok: true, items: items, waves: WAVES, stages: COMPANY_STAGES, funnel: funnel_(cx) });
 }
 /** 営業先カード（詳細）。会社の評価・文面・監査・未確定事項・履歴 */
 function adminProspectCard(companyId) {
@@ -338,6 +366,7 @@ function adminAddCompany(c) {
   c = c || {};
   var p = { '法人名': str_(c.name, 100).trim(), '公式URL': httpsUrl_(c.url), '業種区分': str_(c.kind, 40), '所在地(市町)': str_(c.city, 40), '営業用メール': str_(c.email, 200).trim().toLowerCase(), '営業用メール取得元': httpsUrl_(c.emailSource), '問い合わせフォームURL': httpsUrl_(c.formUrl), '検証状態': '要確認' };
   if (!p['法人名']) return res_(fail_('invalid', '会社名を入れてください'));
+  if (isPartnerSideName_(p['法人名'])) return res_(fail_('partner_side', '施工パートナー候補（協力会社）と同じ会社です。顧客の営業先には入れません（顧客向けと協力会社向けは混ぜません）'));
   if (p['営業用メール'] && !emailOf_(p['営業用メール'])) return res_(fail_('invalid', '営業用メールの形式が違います'));
   var r = addCompany_(p, new Date());
   if (r.ok && !r.duplicate) logHistory_('法人', r.id, '追加', '', p['法人名'], '管理画面から追加', new Date());
@@ -376,7 +405,7 @@ function adminLeadAction(itemId, action, arg1, arg2) {
   if (action === 'approve') return res_(sbApprove(id));
   if (action === 'hold') return res_(sbHold(id));
   if (action === 'exclude') return res_(sbExclude(id, arg1));
-  if (action === 'draft') return res_(sbDraft(id, arg1));
+  if (action === 'draft') { var pre = sendPrereqProblem_(new Date()); if (pre) return res_(fail_('prereq', pre)); return res_(sbDraft(id, arg1)); }
   if (action === 'phone') return res_(sbPhone(id, arg1, arg2));
   return res_(fail_('invalid', '操作が不正です'));
 }
@@ -464,8 +493,8 @@ function adminCreateCase(replyId) {
 // ---- 案件・商談・見積・成約 ----
 function adminCases() {
   requireRole_('ADMIN');
-  var cx = { fees: T_('報酬台帳'), hist: T_(HISTORY_SHEET) }, cos = byKey_(T_('法人'), '法人ID');
-  var items = T_('案件').filter(function (r) { return String(r.o['法人ID'] || '').trim() || String(r.o['営業段階']) !== '案件相談' || true; }).map(function (r) { return caseView_(r, cx, cos); });
+  var cx = { fees: T_('報酬台帳'), hist: T_(HISTORY_SHEET), tasks: T_(TASK_SHEET) }, cos = byKey_(T_('法人'), '法人ID');
+  var items = T_('案件').filter(function (r) { return !/^対象外/.test(String(r.o['対象区分'] || '')); }).filter(function (r) { return String(r.o['法人ID'] || '').trim() || String(r.o['営業段階']) !== '案件相談' || true; }).map(function (r) { return caseView_(r, cx, cos); });
   var partners = T_('協力事業者').map(function (r) { return { id: String(r.o['受付番号']), name: String(r.o['会社名・屋号']), status: String(r.o['状態'] || ''), statusLabel: PARTNER_STATUS_LABEL_[String(r.o['状態'] || '')] || String(r.o['状態'] || ''), email: String(r.o['メールアドレス'] || ''), ok: P_PARTNER_OK.indexOf(String(r.o['状態'])) >= 0 }; });
   return plain_({ ok: true, items: items.reverse(), stages: SALES_CASE_STAGES, partners: partners });
 }
@@ -506,6 +535,7 @@ function adminWon(caseNo, amount, date, reason, expectedVersion) {
   return withVersion_(caseNo, expectedVersion, function () {
   var no = str_(caseNo, 60), now = new Date(), f = findCaseRow_(no);
   if (!f) return res_(fail_('not_found', '案件が見つかりません'));
+  var holdW = caseHoldReason_(f.row.o); if (holdW) return res_(fail_('case_hold', holdW));
   var st = String(f.row.o['営業段階']), quote = yen_(f.row.o['見積金額']);
   if (STAGE_ORDER_.indexOf(st) >= STAGE_ORDER_.indexOf('成約') || st === '失注') return res_(fail_('closed', '成約・完了済み（または失注）の案件は、成約を直接やり直せません。直すときは「訂正」から、理由を書いて行います'));
   if (quote === null) return res_(fail_('quote_required', '先に見積を記録してください（成約は、記録した見積に対して行います）'));
@@ -615,6 +645,17 @@ function adminFeeAdjust(feeId, reason) {
   requireRole_('ADMIN');
   return res_(adjustFee_(str_(feeId, 20), reason, new Date()));
 }
+// ---- Phase 5：確認タスク・個人物件・パートナー候補・送付の前提条件 ----
+function adminTaskDone(taskId) { requireRole_('ADMIN'); return res_(completeTask_(str_(taskId, 20), new Date())); }
+function adminSetCaseIndividual(caseNo, flag) { requireRole_('ADMIN'); return res_(setCaseIndividual_(str_(caseNo, 60), flag === true || flag === 'true', new Date())); }
+function adminSetCaseCheck(caseNo, key, flag) { requireRole_('ADMIN'); return res_(setCaseCheck_(str_(caseNo, 60), str_(key, 40), flag === true || flag === 'true', new Date())); }
+function adminImportPartnerCandidates(csvText) { requireRole_('ADMIN'); return res_(importPartnerCandidates_(str_(csvText, LEAD_MAX_CSV + 1), new Date())); }
+function adminPartnerCandidates() {
+  requireRole_('ADMIN');
+  return plain_({ ok: true, items: candidateRows_().map(function (r) { return { id: String(r.o['候補ID']), name: String(r.o['会社名']), trade: String(r.o['工種']), city: String(r.o['市町']), source: String(r.o['出所']), state: String(r.o['状態']), evidenceUrl: String(r.o['根拠URL']), evidenceNote: String(r.o['根拠メモ']) }; }), states: CANDIDATE_STATES });
+}
+function adminSendPrereqs() { requireRole_('ADMIN'); return plain_(Object.assign({ ok: true }, sendPrereqState_(new Date()))); }
+function adminSetSendPrereq(key, checked, date) { requireRole_('ADMIN'); return res_(setSendPrereq_(str_(key, 20), checked === true || checked === 'true', date, new Date())); }
 function adminFeeCancel(feeId, reason) {
   requireRole_('ADMIN');
   var r = cancelFee_(str_(feeId, 20), reason);
@@ -638,7 +679,7 @@ function adminImportAudits(jsonText) { requireRole_('ADMIN'); return res_(import
 function adminSetupState() {
   requireRole_('ADMIN');
   var items = setupItems_(), bl = plainBlockers_();
-  return plain_({ ok: true, items: items, blockers: bl, identityCheck: { email: adminAccess_().email, note: '個人のGmailでも、ログイン中のメールを取得できるかは、実機での確認が必要です。この画面が開けていれば、管理者側では取得できています。パートナー側はパートナー画面で確認します。' }, partnerSheets: partnerSheetList_(), defaults: { daily: prop_('OUTREACH_DAILY_CAP', '5'), dedupe: prop_('OUTREACH_DEDUPE_DAYS', '90') } });
+  return plain_({ ok: true, items: items, blockers: bl, identityCheck: { email: adminAccess_().email, note: '個人のGmailでも、ログイン中のメールを取得できるかは、実機での確認が必要です。この画面が開けていれば、管理者側では取得できています。パートナー側はパートナー画面で確認します。' }, partnerSheets: partnerSheetList_(), sendPrereqs: sendPrereqState_(new Date()).items, defaults: { daily: prop_('OUTREACH_DAILY_CAP', '5'), dedupe: prop_('OUTREACH_DEDUPE_DAYS', '90') } });
 }
 /** 登録済みのパートナー用シート：名前・メール・シートIDの末尾（IDそのものは出さない） */
 function partnerSheetList_() {

@@ -15,12 +15,15 @@
   var CHAN = ['email', 'form', 'email', 'phone', 'email', 'form', 'email', 'phone', 'form', 'email', 'form', 'email', 'phone', 'email', 'phone'];
   var LP = { '賃貸管理会社': '/repair/kanri/', '施設管理会社': '/repair/kanri/', '買取再販会社': '/repair/kaitori/', '店舗運営会社': '/repair/shop/', '売買仲介会社': '/sale-support/' };
   function sc(i, tot) { var f = tot / 100; return [Math.round(20 * f), Math.round(16 * f), Math.round(16 * f), Math.round(14 * f), Math.round(12 * f), Math.round(11 * f)]; }
+  // 順位変更の記録の例（架空）：2社を並べた比較
+  var RANKCMP = { a: { label: '変更前の1位：架空管理株式会社', rank: 'A', scores: { 修繕需要: 17, 継続発注: 14, 施工能力: 14 }, evidence: '公式サイトに修繕窓口の記載（架空）', feasibility: '施工側の確認待ち', channel: 'メール', terms: '規約の確認待ち' }, b: { label: '変更後の1位：サンプル建物管理有限会社', rank: 'A', scores: { 修繕需要: 18, 継続発注: 15, 施工能力: 14 }, evidence: '管理物件の一覧を公開（架空）', feasibility: '対応可（確認済み・架空）', channel: 'フォーム', terms: '規約確認済み' }, reason: '根拠の強さと、施工の可否が確認できているため（架空）', approver: '架空 太郎', date: '2026/12/10' };
+  var CANDS = '会社名,工種,市町,出所,状態,根拠URL,根拠メモ,備考\n架空塗装工業株式会社,外壁塗装・防水,松山市,公式サイト（架空）,未確認,https://example.com/partner-1,,デモ用の架空の候補\n仮想設備サービス株式会社,水回り・設備,今治市,地元の紹介（架空）,接触前,,紹介者の話（架空）,デモ用の架空の候補';
   function csv() {
-    var head = '法人ID,法人名,業種,市町,ゲート,修繕需要との適合性,継続発注の可能性,施工能力との一致,需要仮説の根拠,営業経路の明確さ,提案内容の差別化,合計,優先順位,営業する理由,需要仮説,根拠URL,確認日,確認済み事実,推測,未確定事項,推奨チャネル,推奨LP';
+    var head = '法人ID,法人名,業種,市町,ゲート,修繕需要との適合性,継続発注の可能性,施工能力との一致,需要仮説の根拠,営業経路の明確さ,提案内容の差別化,合計,優先順位,営業する理由,需要仮説,根拠URL,確認日,確認済み事実,推測,未確定事項,推奨チャネル,推奨LP,順位変更の記録,順位比較';
     var rows = NAMES.map(function (n, i) {
       var s = sc(i, n[4]), id = 'C-' + String(i + 1).padStart(4, '0');
       return [id, n[0], n[1], n[2], GATE[i], s[0], s[1], s[2], s[3], s[4], s[5], n[4], n[3], '管理物件の小さな修繕を、窓口として受けられる可能性（架空）', '繁忙期に外注先が足りなくなる仮説（未確認）', 'https://example.com/src/' + (i + 1), '2026-12-0' + (1 + i % 8),
-        '公式サイトに「管理物件の修繕のご相談はお電話・フォームから」と記載（架空）', '担当部署は総務または管理課と推測', '窓口の担当者名・修繕の発注頻度', CHAN[i], LP[n[1]]].map(function (v) { return /[,"\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v; }).join(',');
+        '公式サイトに「管理物件の修繕のご相談はお電話・フォームから」と記載（架空）', '担当部署は総務または管理課と推測', '窓口の担当者名・修繕の発注頻度', CHAN[i], LP[n[1]], i === 1 ? '2026/12/10 に、根拠の強さを比べて2位→1位に上げた（架空）' : '', i === 1 ? JSON.stringify(RANKCMP) : ''].map(function (v) { return /[,"\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v; }).join(',');
     });
     return head + '\n' + rows.join('\n');
   }
@@ -48,13 +51,14 @@
     var now = new Date(), P = mock.state.props, book = mock.book('sheet1');
     Object.assign(P, { SHEET_ID: 'sheet1', PHOTO_FOLDER_ID: 'folder1', CASE_PREFIX: 'MAT', NOTIFY_EMAIL: 'desk@example.com', LP_BASE_URL: 'https://lp.example.com', PRODUCTION_LP_OK: 'true', LP_DEFAULT_PATH: '/repair/',
       ADMIN_EMAILS: 'demo-owner@example.com', SENDER_BLOCK: '――――――――\n愛媛修繕デスク（デモ・架空）\n運営者：架空 太郎\n連絡先：info@example.com', GMAIL_SCOPE_CONFIRMED: 'true',
-      FEE_RATE: '0.05', DEMO_FEE_NOTE: 'デモ用の架空の値', OUTREACH_DAILY_CAP: '10', OUTREACH_APPROVERS: '', QUEUE_TOKEN: 'demo-queue-token-0123456789-0123456789-abcdef', PARTNER_SHEETS: JSON.stringify({ 'partner@example.com': helpers.partnerSheetId }) });
+      FEE_RATE: '0.05', SEND_PREREQS: JSON.stringify({ operator: '2026/12/01', domain: '2026/12/01', terms: '2026/12/01', expert: '2026/12/01', startdate: '2027/01/06', google: '2026/12/01', owner: '2026/12/01' }), DEMO_FEE_NOTE: 'デモ用の架空の値', OUTREACH_DAILY_CAP: '10', OUTREACH_APPROVERS: '', QUEUE_TOKEN: 'demo-queue-token-0123456789-0123456789-abcdef', PARTNER_SHEETS: JSON.stringify({ 'partner@example.com': helpers.partnerSheetId }) });
     book.hdr['案件'] = S('CASE_HEADERS').slice(); book.rows['案件'] = []; book.hdr['協力事業者'] = S('PARTNER_HEADERS').slice(); book.rows['協力事業者'] = [];
     S('setupSales')();
     // 協力事業者（1社・架空）
     mock.seedRow('協力事業者', { 受付日時: '2026/12/01 10:00:00', 受付番号: 'PTN-20261201-001', '会社名・屋号': '架空施工サービス（ザキさん）', ご担当者名: 'ザキ（架空）', 電話番号: "'05055550101", メールアドレス: 'partner@example.com', 所在地: '松山市（架空）', 対応できる作業: '外壁・防水・内装・設備', 状態: 'GREEN' });
     // 評価と文面監査
     S('importProspectScores_')(csv(), now); S('importMessageAudits_')(audits(), now);
+    S('importPartnerCandidates_')(CANDS, now);       // 施工パートナー候補（顧客の営業先とは別の管理・架空）
     // 連絡先（架空・example.com・555番号）
     NAMES.forEach(function (n, i) {
       var id = 'C-' + String(i + 1).padStart(4, '0'), p = { '公式URL': 'https://example.com/co' + (i + 1), '公開連絡先': '代表 050-5555-' + String(1000 + i).slice(-4) + '／フォーム https://example.com/co' + (i + 1) + '/contact' };

@@ -620,6 +620,110 @@ export function runAdminTests(t0, assert) {
     const ab = w.J(w.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '', undefined, '一度オンラインでお話を伺いたいです。')); assert.equal(ab.ok, false); assert.equal(ab.error, 'work_required');
     assert.equal(w.J(w.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '', undefined, '屋根の雨漏り調査と補修')).ok, true);
   });
+  t('P5-1 Drive 共有解除タスク: created on consent revocation, reassignment (old partner) and case close; shown on the card and home; stays open until 「解除した」 (who/when in history); no Drive automation; no photo = no task', () => {
+    const SB = 'psheet-0000000002', x = fresh({ partnerSheets: [SB] }); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x);
+    x.mock.seedRow('協力事業者', { 受付番号: 'PTN-B', '会社名・屋号': 'B社', メールアドレス: 'b@example.com', 状態: 'GREEN' }); x.props.PARTNER_SHEETS = JSON.stringify({ 'partner@example.com': PARTNER_SHEET, 'b@example.com': SB });
+    x.mock.seedRow('返信', { 返信ID: 'R-0001', 法人ID: 'C-0001', 案件番号: no, 分類: '具体的な案件相談', 状態: '新着', '顧客同意(共有)': 'TRUE' }); x.env.adminSetConsent('R-0001', true);
+    const tasks = () => x.rowsOf('確認タスク'), open = () => tasks().filter((q) => q['状態'] === '未完了');
+    x.env.adminAssign(no, 'PTN-20261201-001', '', '要', '外壁'); assert.equal(open().length, 0);                                     // 割り当てだけでは作らない
+    x.env.adminAssign(no, 'PTN-B', '', '要', '外壁');                                                                              // A → B：前のパートナー（A）の分
+    assert.equal(open().length, 1); assert.equal(open()[0]['パートナーID'], 'PTN-20261201-001'); assert.equal(open()[0]['パートナー名'], '架空施工サービス'); assert.match(open()[0]['フォルダURL'], /^https:/); assert.equal(open()[0]['案件番号'], no);
+    x.env.adminSetConsent('R-0001', false);                                                                                          // 同意の取り消し：現在の担当（B）の分が増える（Aは重複しない）
+    assert.deepEqual(open().map((q) => q['パートナーID']).sort(), ['PTN-20261201-001', 'PTN-B']);
+    const k = x.J(x.env.adminCases()).items[0]; assert.equal(k.driveTasks.length, 2); assert.ok(k.driveTasks[0].folderUrl.startsWith('https://')); assert.match(k.driveTasks[0].partnerName, /架空施工サービス|B社/);
+    const nx = x.J(x.env.adminHome()).next.find((n) => /Drive/.test(n.label)); assert.ok(nx && nx.count === 2 && nx.screen === 'cases');
+    const id = k.driveTasks[0].id, done = x.J(x.env.adminTaskDone(id)); assert.equal(done.ok, true); assert.equal(open().length, 1);
+    const row = tasks().find((q) => q['タスクID'] === id); assert.equal(row['状態'], '完了'); assert.equal(row['完了者'], 'owner@example.com'); assert.ok(row['完了日時']);
+    assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === '確認タスク完了' && h['変更者'] === 'owner@example.com' && /解除した/.test(h['変更後']))); assert.equal(x.J(x.env.adminTaskDone(id)).error, 'already');
+    x.env.adminLost(no, '顧客が見送りを決めたため'); assert.ok(open().length >= 1 && open().every((q) => q['案件番号'] === no));                 // 案件の終了（失注）：現在の担当の分
+    assert.equal(open().filter((q) => q['パートナーID'] === 'PTN-B').length, 1);                                                  // 同じ案件×パートナーで未完了があれば、重複して作らない
+    x.setUser('stranger@example.com'); assert.throws(() => x.env.adminTaskDone('T-0001'), /権限/);
+    const y = fresh(); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const n2 = caseOf(y); setupPartner(y); y.mock.book('sheet1').rows['案件'][0][y.mock.book('sheet1').hdr['案件'].indexOf('写真フォルダ')] = '';
+    y.env.adminAssign(n2, 'PTN-20261201-001', '', '要', '外壁'); y.env.adminLost(n2, '顧客が見送りを決めたため'); assert.equal(y.rowsOf('確認タスク').length, 0);        // 写真フォルダが無ければ、タスクは不要
+    const z = fresh(); const n3 = wonCase(z); setupPartner(z); z.env.adminAssign(n3, 'PTN-20261201-001', '', '不要', '外壁'); z.env.adminCompleted(n3); assert.equal(z.rowsOf('確認タスク').filter((q) => /完了/.test(q['理由'])).length, 1);   // 完了
+    assert.ok(!/DriveApp|setSharing|addViewer|addEditor|removeViewer/.test(readFileSync(new URL('../backend/google-apps-script/Sales.gs', import.meta.url), 'utf8').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), 'Drive の共有設定を変えるコードがあります');
+  });
+  t('P5-2 順位変更の記録: optional CSV columns (text + comparison JSON) are stored and shown on the company detail; invalid JSON is dropped; old CSV without the columns still imports', () => {
+    const x = fresh(); const lines = scoreCsv().split('\n'), cmp = JSON.stringify({ a: { label: '旧順位（架空管理）', rank: 'B', scores: { 修繕需要: 12, 継続発注: 10 }, evidence: '公式サイトに修繕窓口の記載', feasibility: '施工側の確認待ち', channel: 'フォーム', terms: '規約確認済み' }, b: { label: '新順位（サンプル建物）', rank: 'A', scores: { 修繕需要: 18, 継続発注: 15 }, evidence: '管理物件一覧を公開', feasibility: '対応可', channel: '電話', terms: '規約確認済み' }, reason: '根拠の強さが逆転したため', approver: 'デモ承認者', date: '2026/12/12' });
+    const q = (s) => '"' + s.replace(/"/g, '""') + '"';
+    lines[0] += ',順位変更の記録,順位比較'; lines[1] += ',' + q('2026/12/12 に B→A へ変更') + ',' + q(cmp); lines[2] += ',,' + q('{壊れたJSON');
+    const r = x.J(x.env.adminImportScores(lines.join('\n'))); assert.equal(r.evaluated >= 2, true, JSON.stringify(r));
+    const c1 = x.J(x.env.adminProspectCard('C-0001')).card.eval; assert.equal(c1.rankNote, '2026/12/12 に B→A へ変更'); assert.equal(c1.rankCompare.a.rank, 'B'); assert.equal(c1.rankCompare.b.scores['修繕需要'], 18); assert.equal(c1.rankCompare.reason, '根拠の強さが逆転したため'); assert.equal(c1.rankCompare.approver, 'デモ承認者'); assert.equal(c1.rankCompare.b.terms, '規約確認済み');
+    const c2 = x.J(x.env.adminProspectCard('C-0002')).card.eval; assert.equal(c2.rankCompare, null); assert.equal(c2.rankNote, '');
+    const y = fresh(); assert.equal(y.J(y.env.adminImportScores(scoreCsv())).evaluated >= 2, true); assert.equal(y.J(y.env.adminProspectCard('C-0001')).card.eval.rankCompare, null);        // 旧い形式
+    const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8'); assert.ok(html.includes('順位変更の記録')); assert.ok(html.includes('rankCompare'));
+  });
+  t('P5-3 partner candidates are managed separately: CSV import needs source + evidence, is refused for a customer company, and a partner-side company can never get customer messages approved / drafted / sent / listed', () => {
+    const x = seeded();
+    const csv = '会社名,工種,市町,出所,状態,根拠URL,根拠メモ,備考\n架空塗装工業株式会社,外壁塗装,松山市,公式サイト,未確認,https://example.com/paint,,\n出所なし工業,屋根,今治市,,未確認,https://example.com/x,,\n根拠なし工業,屋根,今治市,地元紹介,未確認,,,\n架空管理株式会社,外壁,松山市,公式サイト,未確認,https://example.com/k,,\n状態違い工業,屋根,松山市,公式サイト,謎,https://example.com/y,,';
+    const r = x.J(x.env.adminImportPartnerCandidates(csv)); assert.equal(r.ok, true); assert.equal(r.added, 1); assert.equal(r.rejected.length, 4); assert.ok(r.rejected.some((q) => /顧客の営業先/.test(q.reason)));
+    assert.equal(x.J(x.env.adminPartnerCandidates()).items.length, 1); assert.equal(x.J(x.env.adminImportPartnerCandidates(csv)).updated, 1);                    // 再取り込みは更新
+    assert.ok(!x.rowsOf('法人').some((c) => /架空塗装/.test(c['法人名'])));                                                         // 顧客の営業先（法人）には入らない
+    assert.equal(x.J(x.env.adminAddCompany({ name: '架空塗装工業株式会社' })).error, 'partner_side');                                   // 手で顧客の営業先として追加もできない
+    const scoreLine = scoreCsv().split('\n'); scoreLine.push(scoreLine[1].replace('C-0001', 'C-0099').replace('架空管理株式会社', '架空塗装工業株式会社')); const ri = x.J(x.env.adminImportScores(scoreLine.join('\n'))); assert.ok(ri.rejected.some((q) => /施工パートナー候補/.test(q.reason)));
+    assert.equal(x.J(x.env.adminImportAudits(JSON.stringify([{ ...JSON.parse(audits())[0], 法人ID: 'C-0099' }]))).added, 0);
+    // すでに顧客の営業先にいる会社を、あとから協力事業者に登録した：顧客向けの承認・下書き・送信・今日の営業・一括承認のすべてで止まる
+    x.mock.seedRow('協力事業者', { 受付日時: '2026/12/02 10:00:00', 受付番号: 'PTN-X', '会社名・屋号': '架空管理株式会社', メールアドレス: 'k@example.com', 状態: 'GREEN' });
+    const ap = x.J(x.env.adminApprove('C-0001', 'email')); assert.equal(ap.ok, false); assert.match(ap.message, /施工パートナー候補（協力会社）/);
+    assert.ok(!x.J(x.env.adminBulkCandidates()).items.some((i) => i.cid === 'C-0001')); assert.equal(x.J(x.env.adminBulkApprove([{ cid: 'C-0001', channel: 'email' }])).approved, 0);
+    assert.ok(!x.J(x.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
+    const y = seeded(); y.env.adminBulkApprove(y.J(y.env.adminBulkCandidates()).items); y.env.adminSaveCompany('C-0001', { 問い合わせフォームURL: 'https://example.com/form' });
+    y.mock.seedRow('協力事業者', { 受付日時: '2026/12/02 10:00:00', 受付番号: 'PTN-X', '会社名・屋号': '架空管理株式会社', メールアドレス: 'k@example.com', 状態: 'GREEN' });                // 承認済みだった会社が、協力事業者側でもあると分かった
+    assert.equal(y.J(y.env.adminFormSent('C-0001')).error, 'outreach_stopped'); assert.equal(y.J(y.env.adminDraftEmail('C-0001')).error, 'outreach_stopped'); assert.ok(!y.J(y.env.adminToday()).tasks.some((v) => v.id === 'C-0001'));
+  });
+  t('P5-4 funnel + 送付の前提条件: unchecked items block 送信した and drafts server-side (approval still works); sendable = 0 with a reason; each item needs a date; 営業開始日 >= 2027/01/06', () => {
+    const x = fresh({ noPrereqs: true }); x.J(x.env.adminImportScores(scoreCsv())); x.J(x.env.adminImportAudits(audits()));
+    assert.equal(x.J(x.env.adminApprove('C-0001', 'email')).ok, true); assert.equal(x.J(x.env.adminApprove('C-0001', 'form')).ok, true);                         // 承認はできる
+    x.env.adminSaveCompany('C-0001', { 問い合わせフォームURL: 'https://example.com/form' });
+    const f = x.J(x.env.adminFormSent('C-0001')); assert.equal(f.ok, false); assert.equal(f.error, 'prereq'); assert.match(f.message, /未確認：運営者情報・ドメイン・事業条件確定・専門家確認・営業開始日（2027\/01\/06以降）・Google実環境検証・オーナー承認/);
+    assert.equal(x.J(x.env.adminDraftEmail('C-0001')).error, 'prereq'); assert.equal(x.J(x.env.adminLeadAction('L-0001', 'draft', '')).error, 'prereq'); assert.equal(x.rowsOf('営業活動').length, 0);
+    let fn = x.J(x.env.adminProspects()).funnel; assert.equal(fn.companies.evaluated, 3); assert.ok(fn.companies.gateOk >= 1 && fn.companies.priority === fn.companies.gateOk && fn.companies.reserve === 0); assert.equal(fn.companies.started, 0);
+    assert.ok(fn.messages.total >= 6 && fn.messages.passed >= 1 && fn.messages.approved === 2 && fn.messages.bulk >= 0); assert.equal(fn.messages.sendable, 0); assert.match(fn.sendableReason, /送付の前提条件が未完了/);
+    assert.ok(x.J(x.env.adminHome()).next.some((n) => /送付の前提条件/.test(n.label)));
+    for (const [k, d] of [['operator', '2026/12/01'], ['domain', '2026/12/01'], ['terms', '2026/12/01'], ['expert', '2026/12/01'], ['google', '2026/12/01'], ['owner', '2026/12/01']]) assert.equal(x.J(x.env.adminSetSendPrereq(k, true, d)).ok, true);
+    assert.equal(x.J(x.env.adminSetSendPrereq('startdate', true, '2026/12/20')).ok, false); assert.equal(x.J(x.env.adminSetSendPrereq('operator', true, '')).ok, false); assert.equal(x.J(x.env.adminSetSendPrereq('xx', true, '2026/12/01')).ok, false);
+    assert.equal(x.J(x.env.adminFormSent('C-0001')).error, 'prereq');                                                                                         // 営業開始日だけが未確認
+    assert.equal(x.J(x.env.adminSetSendPrereq('startdate', true, '2027/01/06')).ok, true); assert.equal(x.J(x.env.adminSendPrereqs()).allOk, true);
+    fn = x.J(x.env.adminProspects()).funnel; assert.ok(fn.messages.sendable >= 1); assert.equal(fn.sendableReason, '');
+    x.env.adminSaveCompany('C-0001', { 営業用メール: 'info@example.com', 営業用メール取得元: 'https://example.com/contact' }); assert.equal(x.J(x.env.adminDraftEmail('C-0001')).ok, true); assert.notEqual(x.J(x.env.adminFormSent('C-0001')).error, 'prereq');       // 前提条件が揃えば、下書きは作れる（同じ会社への重ね連絡は、別の規則で止まる）
+    const y = fresh(); y.J(y.env.adminImportScores(scoreCsv())); y.J(y.env.adminImportAudits(audits())); y.env.adminApprove('C-0001', 'form'); y.env.adminSaveCompany('C-0001', { 問い合わせフォームURL: 'https://example.com/form' }); assert.equal(y.J(y.env.adminFormSent('C-0001')).ok, true);
+    assert.ok(x.J(x.env.adminProspects()).funnel.companies.started >= 1);
+    assert.equal(x.J(x.env.adminSetSendPrereq('owner', false, '')).ok, true); assert.equal(x.J(x.env.adminSendPrereqs()).allOk, false);                     // 1つ外すと、また止まる
+    assert.ok(x.rowsOf('判断履歴').some((h) => h['対象ID'] === 'SEND_PREREQS' && /未確認に戻した/.test(h['変更後'])));
+    const st = x.J(x.env.adminSetupState()).items.find((i) => i.key === 'SEND_PREREQS'); assert.equal(st.set, false);
+  });
+  t('P5-5 approval can never happen for 規約未確認 / B2施工条件未確定 / 営業経路未確認 (send_block) or 品質不合格 — single and bulk', () => {
+    const x = fresh(); x.J(x.env.adminImportScores(scoreCsv())); const items = JSON.parse(audits()).slice(0, 5); const codes = ['規約未確認', 'B2施工条件未確定', '営業経路未確認'];
+    items[0].send_block = codes[0]; items[1].send_block = codes[1]; items[2].send_block = codes[2];
+    const r = x.J(x.env.adminImportAudits(JSON.stringify(items))); assert.equal(r.added, 5, JSON.stringify(r));
+    [[0, codes[0]], [1, codes[1]], [2, codes[2]]].forEach(([i, code]) => {
+      const it = items[i], a = x.J(x.env.adminApprove(it['法人ID'], it.channel)); assert.equal(a.ok, false, code); assert.ok(a.message.includes(code), a.message);
+      assert.equal(x.J(x.env.adminBulkApprove([{ cid: it['法人ID'], channel: it.channel }])).approved, 0, code);
+      assert.ok(!x.J(x.env.adminBulkCandidates()).items.some((c) => c.cid === it['法人ID'] && c.channel === it.channel), code);
+      assert.equal(x.J(x.env.adminProspectCard(it['法人ID'])).card.messages[it.channel].state, '合格');                                                // 品質は合格のまま
+    });
+    const failed = JSON.parse(audits()).find((q) => q['法人ID'] === 'C-0002' && q.channel === 'email'); const af = x.J(x.env.adminApprove('C-0002', 'email')); assert.equal(af.ok, false); assert.match(af.message, /不合格/);   // 品質不合格
+    assert.equal(x.J(x.env.adminBulkApprove([{ cid: 'C-0002', channel: 'email' }])).approved, 0); assert.ok(failed);
+    for (const row of x.rowsOf('文面監査').filter((q) => q['送付保留'] || q['状態'] !== '合格')) assert.notEqual(row['承認'], '承認済み');
+  });
+  t('P5-6 法人経由の個人所有物件・入居者宅: unconfirmed checks keep the case 保留 — it cannot be assigned or contracted until all five are confirmed; 対象外（個人直接）cases are not listed', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x);
+    assert.equal(x.J(x.env.adminSetCaseIndividual(no, true)).ok, true);
+    let k = x.J(x.env.adminCases()).items[0]; assert.equal(k.individual.flag, true); assert.equal(k.individual.checks.length, 5); assert.match(k.individual.hold, /契約主体・請求先・施工責任・入室許可・個人情報共有の同意/); assert.match(k.next, /^保留：/);
+    const a = x.J(x.env.adminAssign(no, 'PTN-20261201-001', '', '要', '外壁')); assert.equal(a.ok, false); assert.equal(a.error, 'case_hold'); assert.equal(x.rowsOf('案件')[0]['施工パートナーID'], '');
+    for (const key of ['契約主体確認', '請求先確認', '施工責任確認', '入室許可確認']) { assert.equal(x.J(x.env.adminSetCaseCheck(no, key, true)).ok, true); assert.equal(x.J(x.env.adminAssign(no, 'PTN-20261201-001', '', '要', '外壁')).error, 'case_hold'); }
+    assert.equal(x.J(x.env.adminSetCaseCheck(no, 'ばらばら', true)).ok, false);
+    assert.equal(x.J(x.env.adminSetCaseCheck(no, '個人情報共有同意確認', true)).ok, true); assert.equal(x.J(x.env.adminCases()).items[0].individual.hold, '');
+    assert.equal(x.J(x.env.adminAssign(no, 'PTN-20261201-001', '', '要', '外壁')).ok, true);
+    assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === '契約主体の確認' && h['変更後'] === '確認済み'));
+    const y = fresh(); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const n2 = caseOf(y); y.env.adminQuote(n2, 100000); y.env.adminSetCaseIndividual(n2, true);                 // 契約（成約）：見積まで進んでいても、確認が済むまで成約できない
+    const w = y.J(y.env.adminWon(n2, 100000, '')); assert.equal(w.ok, false); assert.equal(w.error, 'case_hold');
+    for (const [key] of [['契約主体確認'], ['請求先確認'], ['施工責任確認'], ['入室許可確認'], ['個人情報共有同意確認']]) y.env.adminSetCaseCheck(n2, key, true); assert.equal(y.J(y.env.adminWon(n2, 100000, '')).ok, true);
+    assert.equal(y.J(y.env.adminSetCaseIndividual(n2, false)).ok, true);
+    const z = fresh(); z.env.addCompany_({ 法人名: '架空管理株式会社' }); const n3 = caseOf(z); z.mock.book('sheet1').rows['案件'][0][z.mock.book('sheet1').hdr['案件'].indexOf('対象区分')] = '対象外（個人直接）'; setupPartner(z);
+    assert.equal(z.J(z.env.adminCases()).items.length, 0); assert.equal(z.J(z.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '外壁')).error, 'case_hold');
+    x.setUser('stranger@example.com'); assert.throws(() => x.env.adminSetCaseCheck(no, '請求先確認', false), /権限/);
+  });
   t('M3 the partner sheet gets only allowlisted, masked text before consent: unreadable 物件エリア is left EMPTY; phone with ー, kanji-numeral addresses, LINE IDs and 様／様方 names are masked', () => {
     const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); setupPartner(x);
     x.mock.seedRow('案件', { 案件番号: 'MAS-20261210-001', 会社名: '架空管理株式会社', ご担当者名: '山田 架空', 電話番号: "'05555550123", 物件住所: '', 物件エリア: '山田様方 0901234567 の裏手', 相談内容: '入居者の鈴木花子様（携帯 ０９０ー１２３４ー５６７８）宅、松山市架空町三丁目五番地十号。LINE ID: suzuki_hanako88 まで', 補足説明: '田中太郎様へ連絡。電話は090―1234―5678', 写真フォルダ: 'https://drive.example.com/folders/photoA', 営業段階: '案件相談', 法人ID: 'C-0001' });

@@ -17,6 +17,7 @@ header.top{position:sticky;top:0;z-index:20;background:var(--surface);border-bot
 header.top .wrap{display:flex;align-items:center;gap:8px;min-height:52px}
 header.top h1{font-size:16px;margin:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:520px){header.top .who{display:none}}
+table.cmp{border-collapse:collapse;width:100%;font-size:13px}table.cmp th,table.cmp td{border:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
 header.top .who{font-size:12px;color:var(--muted);max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 h2{font-size:20px;margin:20px 0 8px}h3{font-size:16px;margin:16px 0 6px}
 p{margin:6px 0}
@@ -199,6 +200,21 @@ function back(label, to) { return h('button', { onclick: function () { go(to || 
 function demoNote(t) { return DEMO ? h('p', null, h('span', { class: 'demo-note', text: t })) : null; }
 
 // ---------- 会社カード ----------
+/** 順位変更の記録：文章と、2社の並べた比較（あるときだけ） */
+function rankBox(e) {
+  var box = h('details', { class: 'card' }, h('summary', { text: '順位変更の記録' }));
+  if (e.rankNote) box.appendChild(h('p', { text: e.rankNote }));
+  var cmp = e.rankCompare;
+  if (cmp) {
+    var rows = [['', cmp.a.label || '比較A', cmp.b.label || '比較B'], ['順位', cmp.a.rank || '—', cmp.b.rank || '—']];
+    var axes = {}; Object.keys(cmp.a.scores || {}).concat(Object.keys(cmp.b.scores || {})).forEach(function (k) { axes[k] = 1; });
+    Object.keys(axes).forEach(function (k) { rows.push([k + '（点）', (cmp.a.scores || {})[k] === undefined ? '—' : cmp.a.scores[k], (cmp.b.scores || {})[k] === undefined ? '—' : cmp.b.scores[k]]); });
+    rows.push(['根拠', cmp.a.evidence || '—', cmp.b.evidence || '—'], ['施工の可否', cmp.a.feasibility || '—', cmp.b.feasibility || '—'], ['チャネル', cmp.a.channel || '—', cmp.b.channel || '—'], ['規約の確認', cmp.a.terms || '—', cmp.b.terms || '—']);
+    box.appendChild(h('div', { style: 'overflow-x:auto' }, h('table', { class: 'cmp' }, rows.map(function (r, i) { return h('tr', null, r.map(function (v, j) { return h(i === 0 || j === 0 ? 'th' : 'td', { text: String(v) }); })); }))));
+    box.appendChild(h('p', { class: 'muted', text: '理由：' + (cmp.reason || '—') + '／承認：' + (cmp.approver || '—') + '（' + (cmp.date || '—') + '）' }));
+  }
+  return box;
+}
 function msgStatusLine(m) {
   var out = [approvalBadge(m.status)];
   if (m.sendBlock && m.state === '合格') { out.splice(0, out.length); out.push(badge('品質合格・送付保留（' + m.sendBlock + '）', 'warn'), badge('合格 ' + m.total + '点', 'ok')); return out; }
@@ -307,6 +323,7 @@ function prospectCard(c, reload, opts) {
     d.appendChild(h('p', null, h('b', { text: '推奨：' }), 'チャネル ' + (CH[c.eval.channel] || '—') + '／LP ' + (c.eval.lp || '—')));
     d.appendChild(h('div', { class: 'scores' }, Object.keys(c.eval.scores).map(function (k) { return [h('span', { text: k }), h('span', { text: c.eval.scores[k] === '' ? '—' : c.eval.scores[k] })]; })));
     card.appendChild(d);
+    if (c.eval.rankNote || c.eval.rankCompare) card.appendChild(rankBox(c.eval));
     card.appendChild(h('div', { class: 'status warn' }, h('div', null, h('b', { text: '未確定事項' }), h('div', { text: c.eval.unknowns || '（なし）' }))));
   } else card.appendChild(h('p', { class: 'muted', text: 'この会社の評価（点数）はまだ取り込まれていません。' }));
   var cur = state.tab[c.id] || opts.channel || c.channel || 'email';
@@ -380,6 +397,7 @@ SCREENS.prospects = function () {
     var root = h('div', null, h('h2', { text: '営業先一覧' }), h('p', { class: 'muted hint', text: '会社をタップすると、評価・文面・「次にやること」が開きます。' })), q = textInput('text', '', '会社名で探す'), list = h('div');
     var f = { gate: '', stage: '', ch: '', ap: '' };
     var sel = function (label, key, opts) { var s = h('select', { 'aria-label': label }); s.appendChild(h('option', { value: '', text: label + '：すべて' })); opts.forEach(function (o) { s.appendChild(h('option', { value: o[0], text: o[1] })); }); s.onchange = function () { f[key] = s.value; draw(); }; return s; };
+    if (d.funnel) root.appendChild(funnelBox(d.funnel));
     root.appendChild(q); root.appendChild(h('div', { class: 'row', style: 'margin:8px 0' },
       sel('営業対象の確認', 'gate', [['PASS', 'OK'], ['確認待ち', '確認待ち'], ['FAIL', '対象外']]), sel('段階', 'stage', d.stages.map(function (x) { return [x, x]; })), sel('チャネル', 'ch', [['email', 'メール'], ['form', 'フォーム'], ['phone', '電話']]), sel('承認', 'ap', [['approved', '承認済み'], ['ready', '承認待ち（合格）'], ['fail', '不合格あり'], ['blocked', '連絡不可']])));
     root.appendChild(h('button', { text: '＋ 営業先を追加', onclick: addCompanySheet })); root.appendChild(list);
@@ -392,6 +410,15 @@ SCREENS.prospects = function () {
     q.oninput = draw; draw(); return root;
   });
 };
+/** 営業の流れの件数（分母つき）と、「送付可能（今）」が0の理由 */
+function funnelBox(fn) {
+  var c = fn.companies, m = fn.messages, num = function (a, b) { return a + (b === undefined ? '' : ' / ' + b); };
+  var box = h('div', { class: 'card' }, h('b', { text: '営業の流れ（件数）' }));
+  box.appendChild(h('p', null, '評価台帳 ', h('b', { text: c.evaluated + '社' }), ' → 営業対象（営業対象：OK） ', h('b', { text: num(c.gateOk, c.evaluated) }), ' → 優先 ', h('b', { text: c.priority + (c.reserve ? '（＋予備 ' + c.reserve + '）' : '') }), ' → 初期アプローチ ', h('b', { text: num(c.started, c.priority || c.gateOk) })));
+  box.appendChild(h('p', null, '文面：総数 ', h('b', { text: String(m.total) }), ' ／ 品質合格 ', h('b', { text: num(m.passed, m.total) }), ' ／ 一括承認の対象 ', h('b', { text: num(m.bulk, m.passed) }), ' ／ 承認済み ', h('b', { text: num(m.approved, m.passed) }), ' ／ 送付可能（今） ', h('b', { text: num(m.sendable, m.approved) })));
+  if (fn.sendableReason) box.appendChild(h('p', { class: 'status warn', role: 'note', text: '送付可能（今）が0の理由：' + fn.sendableReason }));
+  return box;
+}
 function addCompanySheet() {
   sheet('営業先を追加', function (close) {
     var n = textInput('text', '', '会社名'), u = textInput('url', '', 'https://…'), k = textInput('text', '', '例：賃貸管理会社'), ci = textInput('text', '', '例：松山市'), em = textInput('email', '', '営業用メール'), es = textInput('url', '', 'メールが載っているページのURL');
@@ -512,14 +539,25 @@ function caseCard(k, d) {
   card.appendChild(h('p', { class: 'muted', text: k.consultation })); card.appendChild(h('p', null, h('b', { text: '次の対応：' }), k.next || '—'));
   card.appendChild(h('p', { class: 'muted', text: '見積 ' + yen(k.quote) + '／成約 ' + yen(k.amount) + (k.partnerId ? '／担当 ' + (k.partnerName || '（パートナー）') : '') + (k.consent ? '／顧客同意あり' : '') }));
   if (k.proposedQuote !== null && k.proposedQuote !== undefined) card.appendChild(h('div', { class: 'status warn', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: 'パートナーの提示額：' + yen(k.proposedQuote) }), h('div', { class: 'muted', text: '台帳の見積にはまだ入っていません。確認して、見積として記録します。' }), h('button', { class: 'primary block', style: 'margin-top:8px', text: '提示額を確認して見積にする', onclick: function () { amountSheet('見積として記録（パートナーの提示額を確認）', k.proposedQuote, function (v, dt) { return call('adminQuote', k.no, v, dt, k.version); }, '見積を記録しました'); } }))));
+  (k.driveTasks || []).forEach(function (tk) {
+    card.appendChild(h('div', { class: 'status warn', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: 'Drive写真フォルダの共有を解除（' + tk.partnerName + '）' }), h('div', { class: 'muted', text: tk.reason }),
+      h('ol', { class: 'plain' }, h('li', { text: '① 下のリンクでDriveのフォルダを開く' }), h('li', { text: '② 「共有」を押す' }), h('li', { text: '③ 「' + tk.partnerName + '」のアカウントを外す（「リンクを知っている全員」になっていないかも見る）' })),
+      h('div', { class: 'row' }, h('a', { class: 'btn grow', href: tk.folderUrl, target: '_blank', rel: 'noopener', text: 'Driveのフォルダを開く', onclick: function (e) { if (DEMO) { e.preventDefault(); toast('デモのため外部ページは開きません'); } } }), h('button', { class: 'primary grow', text: '解除した', onclick: function () { confirmSheet('共有を解除した記録', ['Driveで共有を外しましたか？ 押すと、あなたの名前と日時が履歴に残ります。（このシステムは、Driveの共有設定を変えません）'], '解除した', function () { act(call('adminTaskDone', tk.id), '記録しました', render); }); } })))));
+  });
+  if (k.individual && (k.individual.flag || k.individual.excluded)) {
+    var ib = h('div', { class: 'status ' + (k.individual.hold ? 'warn' : 'ok'), role: 'note' }, h('div', { class: 'grow' }, h('b', { text: '個人所有物件・入居者宅（法人経由）' }), k.individual.hold ? h('div', { text: k.individual.hold }) : h('div', { text: '確認がすべて済んでいます。' })));
+    k.individual.checks.forEach(function (c0) { var cb = h('input', { type: 'checkbox', id: 'ic' + k.no + c0.key, style: 'width:24px;height:24px;flex:none' }); cb.checked = c0.ok; cb.onchange = function () { act(call('adminSetCaseCheck', k.no, c0.key, cb.checked), '記録しました', render); }; ib.firstChild.appendChild(h('div', { class: 'row', style: 'flex-wrap:nowrap' }, cb, h('label', { for: 'ic' + k.no + c0.key, style: 'margin:0;color:inherit;flex:1;min-height:44px;display:flex;align-items:center', text: c0.label + 'を確認した' }))); });
+    card.appendChild(ib);
+  } else if (k.individual && !k.individual.excluded && k.stage !== '失注') card.appendChild(h('button', { class: 'block', text: '個人所有物件・入居者宅として扱う（確認が済むまで保留）', onclick: function () { act(call('adminSetCaseIndividual', k.no, true), '記録しました', render); } }));
   var row = h('div', { class: 'row' });
+  var held = !!(k.individual && k.individual.hold);
   var closedCase = k.stage === '失注' || k.stage === '報酬入金';
   if (k.partnerId) row.appendChild(h('button', { class: 'grow', text: '担当を変更・同意後の情報を共有（割り当てる）', disabled: closedCase, onclick: function () { assignSheet(k, d.partners); } }));
   if (k.stage === '失注') { card.appendChild(row); return card; }
-  if (k.stage === '案件相談' || (k.stage === '施工側確認' && !k.partnerId)) row.appendChild(h('button', { class: 'primary grow', text: '施工パートナーに割り当てる', onclick: function () { assignSheet(k, d.partners); } }));
+  if (k.stage === '案件相談' || (k.stage === '施工側確認' && !k.partnerId)) row.appendChild(h('button', { class: 'primary grow', text: '施工パートナーに割り当てる', disabled: held, onclick: function () { assignSheet(k, d.partners); } }));
   if (['施工側確認', '現地調査', '見積提出'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow', text: '見積を記録', onclick: function () { amountSheet('見積を記録（税抜）', k.quote, function (v, dt) { return call('adminQuote', k.no, v, dt, k.version); }, '見積を記録しました'); } }));
   if (['見積提出', '現地調査'].indexOf(k.stage) >= 0) if (k.quote === null) row.appendChild(h('p', { class: 'muted', text: '先に見積を記録してください（成約は、記録した見積に対して行います）' }));
-  if (['見積提出', '現地調査'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: k.stage === '見積提出' ? 'primary grow' : 'grow', disabled: k.quote === null, text: '成約にする', onclick: function () { amountSheet('成約にする（成約金額・税抜）', k.quote, function (v, dt, rs) { return call('adminWon', k.no, v, dt, rs, k.version); }, '成約にしました', true); } }));
+  if (['見積提出', '現地調査'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: k.stage === '見積提出' ? 'primary grow' : 'grow', disabled: k.quote === null || held, text: '成約にする', onclick: function () { amountSheet('成約にする（成約金額・税抜）', k.quote, function (v, dt, rs) { return call('adminWon', k.no, v, dt, rs, k.version); }, '成約にしました', true); } }));
   if (k.stage === '成約') row.appendChild(h('button', { class: 'primary grow', text: '施工完了にする', onclick: function () { confirmSheet('施工完了にする', ['施工の完了を確認しましたか？ 完了日は今日になります。'], '施工完了にする', function () { act(call('adminCompleted', k.no, '', k.version), '施工完了にしました', render); }); } }));
   if (k.stage === '施工完了') row.appendChild(h('button', { class: 'primary grow', text: '報酬を作る', onclick: function () { go('fees'); } }));
   if (['報酬請求', '報酬入金'].indexOf(k.stage) >= 0) row.appendChild(h('button', { class: 'grow', text: '売上・報酬へ', onclick: function () { go('fees'); } }));
@@ -585,12 +623,13 @@ SCREENS.quotes = function () {
   });
 };
 SCREENS.partner = function () {
-  return Promise.all([call('adminPartnerStatus'), call('adminCases')]).then(function (rs) {
-    var p = rs[0], d = rs[1], root = h('div', null, h('h2', { text: '施工パートナー連携' }), h('p', { class: 'muted hint', text: '割り当てた案件の状態と、パートナーからの回答です。回答は「取り込む」で、検証してから台帳に反映します。パートナーは台帳を見られません。' }));
+  return Promise.all([call('adminPartnerStatus'), call('adminCases'), call('adminPartnerCandidates')]).then(function (rs) {
+    var p = rs[0], d = rs[1], cands = rs[2], root = h('div', null, h('h2', { text: '施工パートナー連携' }), h('p', { class: 'muted hint', text: '割り当てた案件の状態と、パートナーからの回答です。回答は「取り込む」で、検証してから台帳に反映します。パートナーは台帳を見られません。' }));
     root.appendChild(h('div', { class: 'row' }, h('button', { class: 'primary grow', text: 'パートナーの回答を取り込む' + (p.pending ? '（' + p.pending + '件）' : ''), onclick: function () { act(call('adminPullPartner'), function (r) { return r.imported + '件を取り込みました' + (r.errors ? '（エラー ' + r.errors + '件）' : ''); }, render); } })));
     if (!p.configured) root.appendChild(h('div', { class: 'card alert' }, h('p', { text: 'パートナー用シートが未設定です。「初期設定」で登録してください。' })));
     var assignable = d.items.filter(function (k) { return k.stage !== '失注' && !k.partnerId; });
     if (assignable.length) { root.appendChild(h('h3', { text: '割り当て待ちの案件' })); assignable.forEach(function (k) { root.appendChild(h('div', { class: 'card row between' }, h('span', { text: k.no + '（' + k.area + '）' }), h('button', { class: 'primary', text: '割り当てる', onclick: function () { assignSheet(k, d.partners); } }))); }); }
+    root.appendChild(h('details', { class: 'card' }, h('summary', { text: '施工パートナー候補（顧客の営業先とは別の管理）' }), h('p', { class: 'muted', text: '同じ工種の施工会社の候補です。顧客向けの営業文面・下書き・承認・今日の営業には、決して出ません。見出し：会社名・工種・市町・出所・状態・根拠URL・根拠メモ・備考（出所と根拠が必要）' }), (cands.items.length ? h('ul', { class: 'plain' }, cands.items.map(function (x) { return h('li', null, h('b', { text: x.name }), ' ', badge(x.state, 'mute'), h('span', { class: 'muted', text: ' ' + [x.trade, x.city, '出所：' + x.source].filter(Boolean).join('／') })); })) : h('p', { class: 'muted', text: 'まだありません' })), importBox('施工パートナー候補（CSV）', '.csv,text/csv', 'adminImportPartnerCandidates', function (r) { return '追加 ' + r.added + '・更新 ' + r.updated + '・拒否 ' + r.rejected.length; })));
     root.appendChild(h('h3', { text: '割り当て済みの案件' }));
     if (!p.items.length) root.appendChild(h('p', { class: 'muted', text: 'まだありません' }));
     var quoteOf = {}; d.items.forEach(function (k) { quoteOf[k.no] = k.quote; });
@@ -658,6 +697,14 @@ SCREENS.setup = function () {
       else if (it.key === 'QUEUE_TOKEN') box.appendChild(tokenButton('adminGenerateQueueToken', '新しい合言葉を作る'));
       else if (it.key === 'FEE_RATE') { var r = textInput('text', '', '例：0.10'), t = textInput('text', '0.10'), s = h('select', { 'aria-label': '端数' }, h('option', { value: 'floor', text: '端数は切り捨て' }), h('option', { value: 'round', text: '端数は四捨五入' })); box.appendChild(field('報酬率（確定してから。0〜1の小数）', r)); box.appendChild(field('消費税率', t)); box.appendChild(s); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '確認して保存', onclick: function () { confirmSheet('報酬率の確認', ['報酬率は ' + r.value + '、消費税は ' + t.value + '、' + (s.value === 'floor' ? '切り捨て' : '四捨五入') + ' で計算します。'], '保存する', function () { act(call('adminSaveFee', r.value, t.value, s.value), '保存しました', render); }); } })); box.appendChild(h('p', { class: 'muted', text: 'まだ決まっていなければ、何も入れないでください（未確定のままにします）。' })); }
       else if (it.key === 'OUTREACH_APPROVERS') { var o = textInput('text', ''); box.appendChild(field('追加の承認者（カンマ区切り。ログイン中の人は自動で承認者になります）', o)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '保存', onclick: function () { save('OUTREACH_APPROVERS', o.value); } })); }
+      else if (it.key === 'SEND_PREREQS') {
+        box.appendChild(h('p', { class: 'muted', text: '1項目ずつ、確認した日付を入れて「確認した」を押します。1つでも未確認の間は、送信の記録・下書きの作成ができません（承認はできます）。' }));
+        (d.sendPrereqs || []).forEach(function (p0) {
+          var dt = textInput('date', ''); dt.type = 'date'; dt.value = (p0.date || '').replace(/\//g, '-') || dayOffset(0); var line = h('div', { class: 'card' }, h('div', { class: 'row between' }, h('b', { text: p0.label }), badge(p0.ok ? '確認済み（' + p0.date + '）' : (p0.note || '未確認'), p0.ok ? 'ok' : 'warn')), field('確認した日付', dt),
+            h('div', { class: 'row' }, h('button', { class: 'primary grow', text: '確認した', onclick: function () { act(call('adminSetSendPrereq', p0.key, true, sl(dt.value)), '記録しました', render); } }), p0.checked ? h('button', { class: 'grow', text: '未確認に戻す', onclick: function () { act(call('adminSetSendPrereq', p0.key, false, ''), '未確認に戻しました', render); } }) : null));
+          box.appendChild(line);
+        });
+      }
       else if (it.key === 'OUTREACH_DAILY_CAP') { var cap = textInput('number', d.defaults.daily), dd = textInput('number', d.defaults.dedupe); box.appendChild(field('1日の下書き上限（件）', cap)); box.appendChild(field('同じ会社に重ねて作らない日数', dd)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '保存', onclick: function () { act(call('adminSaveSetting', 'OUTREACH_DAILY_CAP', cap.value).then(function (x) { return x && x.ok === false ? x : call('adminSaveSetting', 'OUTREACH_DEDUPE_DAYS', dd.value); }), '保存しました', render); } })); }
       else if (it.key === 'PARTNER_SHEETS') {
         var regList = d.partnerSheets || [];

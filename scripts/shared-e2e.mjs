@@ -536,7 +536,7 @@ await step('B-1', '(別の世界)', '管理プロジェクトの、末尾が _ �
 
 
 // ============================ 追加チェック（オーナー依頼）：サーバーが拒否すること。UIの隠蔽ではなくRPC直接 ============================
-const X = 'MAS-20261213-001', X_REPLY = 'R-00002';     // seed 済みの案件（サンプル建物管理有限会社）。まだ誰にも割り当てていない
+const X = 'MAS-' + jst(0).replace(/-/g, '') + '-001', X_REPLY = 'R-00002';     // seed 済みの案件（サンプル建物管理有限会社）。まだ誰にも割り当てていない
 const adm = (fn, ...a) => rpc(page.admin, '/rpc/admin', fn, a), zk = (fn, ...a) => rpc(page.zaki, '/rpc/partner/a', fn, a), ot = (fn, ...a) => rpc(page.other, '/rpc/partner/b', fn, a);
 const caseCountFor = (cid) => W.sheetRows('sheet1', '案件').filter((r) => String(r['法人ID']) === cid).length;
 const xAns = (kind) => partnerAnswers('a', X).filter((r) => !kind || r['種別'] === kind);

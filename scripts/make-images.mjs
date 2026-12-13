@@ -10,11 +10,11 @@ const sha1 = (u) => createHash('sha1').update(readFileSync(u)).digest('hex');
 
 const OGS = [
   { file: 'og-repair.png', photo: 'hero', shade: '13,22,36', door: '#6f9fd8', name: '愛媛修繕デスク', sub: 'EHIME SHUZEN DESK',
-    title: 'いつもの施工会社を<br>変える必要はありません。', line: '松山周辺の法人・事業者様向け　｜　建物修繕の相談窓口' },
-  { file: 'og-sale.png', photo: 'kitaroom', shade: '16,22,21', door: '#e0874f', name: '売却前おまかせデスク', sub: '松山周辺の不動産会社様向け',
-    title: 'いつもの業者はそのまま。<br>売却前だけ、もう一つの手配先を。', line: '残置物・空室清掃・草刈り・小修繕の手配をまとめて相談' },
-  { file: 'og.png', photo: 'cta', shade: '16,22,21', door: '#e0874f', name: '愛媛修繕デスク・売却前おまかせデスク', sub: '松山周辺の事業者様向け 相談窓口',
-    title: '愛媛の不動産・建物事業者向け<br>2つの相談窓口', line: '建物修繕の第二施工店　｜　不動産会社様向け 売却前の手配窓口' },
+    title: 'いつもの施工会社を<br>変える必要はありません。', line: '愛媛県全域の法人・事業者様向け　｜　建物修繕の相談窓口' },
+  { file: 'og-sale.png', photo: 'kitaroom', shade: '16,22,21', door: '#e0874f', name: '売却前おまかせデスク', sub: '愛媛県の不動産会社様向け',
+    title: 'いつもの業者はそのまま。<br>売却前だけ、もう一つの手配先を。', line: '残置物・空室清掃・草刈りなどの手配をご相談（対応は案件ごとに判断）' },
+  { file: 'og.png', photo: 'cta', shade: '16,22,21', door: '#e0874f', name: '愛媛修繕デスク・売却前おまかせデスク', sub: '愛媛県の法人・事業者様向け 相談窓口',
+    title: '愛媛県の法人・事業者様向け<br>2つの相談窓口', line: '建物修繕の相談窓口　｜　不動産会社様向け 売却前の手配窓口' },
 ];
 
 const browser = await chromium.launch();

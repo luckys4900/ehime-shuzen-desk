@@ -27,7 +27,9 @@ var CASE_HEADERS = [
   // ref= が一致した法人の候補。公開フォームから届く値は偽装できるため、法人ID は人が確認して入れ、ここには候補だけを入れる
   '法人ID(候補・要確認)',
   // アウトバウンド営業：返信から作った案件で、顧客が施工側への情報共有に同意したか（人が記入）
-  '顧客同意(共有)'
+  '顧客同意(共有)',
+  // 法人経由の個人所有物件・入居者宅：確認が済むまで保留（割り当て・成約できない）。公開フォームから直接の個人は「対象外（個人直接）」
+  '対象区分', '個人物件', '契約主体確認', '請求先確認', '施工責任確認', '入室許可確認', '個人情報共有同意確認'
 ];
 // 案件ごとの営業段階（案件の進み具合を9段階で見る。詳細な12段階の流れは「対応状況」＝CASE_STAGES）
 var SALES_CASE_STAGES = ['案件相談', '施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金', '失注'];
@@ -43,7 +45,12 @@ var COMPANY_HEADERS = ['法人ID', '法人名', '法人名(正規化)', '業種�
 var COMPANY_STAGES = ['未接触', '接触済み', '返信あり', '商談', '案件相談', '失注'];
 // ---- 営業先の評価（会社の評価）と文面監査（文面の評価）は別のデータとして持つ。人の承認は文面監査の行に残す ----
 var PROSPECT_SHEET = '営業先評価';
-var PROSPECT_HEADERS = ['評価ID', '実行日', '取込ID', '法人ID', '法人名', '業種', '市町', 'ゲート', '修繕需要との適合性', '継続発注の可能性', '施工能力との一致', '需要仮説の根拠', '営業経路の明確さ', '提案内容の差別化', '合計', '優先順位', '営業する理由', '需要仮説', '根拠URL', '確認日', '確認済み事実', '推測', '未確定事項', '推奨チャネル', '推奨LP', '取込日時'];
+var TASK_SHEET = '確認タスク';
+var TASK_HEADERS = ['タスクID', '種別', '案件番号', 'パートナーID', 'パートナー名', 'フォルダURL', '状態', '作成日時', '理由', '完了者', '完了日時'];
+var CANDIDATE_SHEET = '協力事業者候補';
+var CANDIDATE_HEADERS = ['候補ID', '会社名', '工種', '市町', '出所', '状態', '根拠URL', '根拠メモ', '取込日時', '備考'];
+var CANDIDATE_STATES = ['未確認', '接触前', '接触中', '協力事業者に登録済み', '見送り'];
+var PROSPECT_HEADERS = ['評価ID', '実行日', '取込ID', '法人ID', '法人名', '業種', '市町', 'ゲート', '修繕需要との適合性', '継続発注の可能性', '施工能力との一致', '需要仮説の根拠', '営業経路の明確さ', '提案内容の差別化', '合計', '優先順位', '営業する理由', '需要仮説', '根拠URL', '確認日', '確認済み事実', '推測', '未確定事項', '推奨チャネル', '推奨LP', '取込日時', '順位変更の記録', '順位比較'];
 var AUDIT_SHEET = '文面監査';
 var AUDIT_SCORE_KEYS = ['個別最適化', '相手企業のメリット', '事実・根拠の正確性', '信頼感・自然さ', '押し売り感の少なさ', '返信・相談のしやすさ', '簡潔さ'];
 var AUDIT_HEADERS = ['監査ID', '法人ID', 'チャネル', '版', '件名', '本文', '合計点'].concat(AUDIT_SCORE_KEYS).concat(['重大欠陥', '指摘', '状態', '承認', '承認者', '承認日時', '修正履歴', '取込日時', '不合格理由', '対応案', '送付保留']);
@@ -247,6 +254,7 @@ function ensureSalesSheets_(ss) {
   setList_(ensureSheet_(ss, 'リード候補', LEAD_HEADERS), LEAD_HEADERS, '判断', LEAD_DECISIONS);
   ensureSheet_(ss, HISTORY_SHEET, HISTORY_HEADERS); ensureSheet_(ss, RUN_SHEET, RUN_HEADERS);
   ensureSheet_(ss, AI_SHEET, AI_HEADERS); setList_(ensureSheet_(ss, QUEUE_SHEET, QUEUE_HEADERS), QUEUE_HEADERS, '状態', ['未処理', '処理中', '完了', 'エラー', '取消', '旧版のため破棄']); ensureSheet_(ss, PROSPECT_SHEET, PROSPECT_HEADERS); setList_(ensureSheet_(ss, AUDIT_SHEET, AUDIT_HEADERS), AUDIT_HEADERS, '状態', AUDIT_STATES);
+  ensureSheet_(ss, TASK_SHEET, TASK_HEADERS); setList_(ensureSheet_(ss, CANDIDATE_SHEET, CANDIDATE_HEADERS), CANDIDATE_HEADERS, '状態', CANDIDATE_STATES);
   ensureCapabilitySheet_(ss);
   setList_(ss.getSheetByName('営業活動'), ACTIVITY_HEADERS, '送信状態', SEND_STATES);
   setList_(ss.getSheetByName('法人'), COMPANY_HEADERS, '営業ウェーブ', WAVES);
@@ -413,6 +421,15 @@ function pageUrl_(v) {
   return str_(v, 600).replace(/([?&])e2e(?:=[^&#]*)?(?=&|#|$)/g, '$1').replace(/([?&])&+/g, '$1').replace(/[?&]+(?=#|$)/, '').slice(0, 300);
 }
 
+/** 公開フォームからの、法人でない個人の直接の相談か。フォームの「業種／お客様の種別」が個人、または会社名が個人を示す語・担当者名と同じ個人名のとき。法人経由の個人所有物件・入居者宅は、法人が窓口なので対象（これには当たらない） */
+var CORP_MARK_RE_ = /株式会社|有限会社|合同会社|一般社団|一般財団|社団法人|財団法人|組合|協会|法人|\(株\)|㈱|㈲|工業|商事|不動産|管理|建設|建築|商店|事務所|センター|ホールディングス/;
+function isDirectIndividual_(d) {
+  var seg = nfkc_(str_(d.customer_type || d.segment, 50)).replace(/\s+/g, '');
+  if (/^(個人|個人のお客様|個人の方|個人（法人以外）|個人\(法人以外\)|一般のお客様|individual|personal)$/i.test(seg)) return true;
+  var co = nfkc_(str_(d.company, 200)).replace(/\s+/g, ''), nm = nfkc_(str_(d.name, 100)).replace(/\s+/g, '');
+  if (/^(個人|個人のお客様|個人名義|なし|無し|無|ー|-|―)$/.test(co)) return true;
+  return !!co && co === nm && !CORP_MARK_RE_.test(co);
+}
 function handleCase_(d, now) {
   var errors = validateCase_(d);
   if (errors.length) return { ok: false, error: 'invalid', fields: errors };
@@ -422,6 +439,7 @@ function handleCase_(d, now) {
   lock.waitLock(20000);
   var caseId;
   var isTest = isTestCase_(d);
+  var indiv = !isTest && isDirectIndividual_(d);
   var limited = null;
   // テストは「TEST-」付きの別番号にして、本番の連番を進めない
   try {
@@ -441,6 +459,7 @@ function handleCase_(d, now) {
     if (/^【テスト】/.test(str_(d.company, 200).trim())) memo.push('会社名が【テスト】だがトークン不一致のため通常の案件として処理');
   }
   if (candidate) memo.push('ref一致：要確認');
+  if (indiv) memo.push('対象外（個人直接）：法人でない個人からの直接のご相談は、現在は受け付けていません。案件としては処理しません');
   var services = list_(d.services).join('、');
   var v = {
     '受付日時': Utilities.formatDate(now, TZ, 'yyyy/MM/dd HH:mm:ss'), '案件番号': caseId, 'サービス': lineName, 'サービス区分': line,
@@ -448,8 +467,8 @@ function handleCase_(d, now) {
     '物件エリア': str_(d.area, 50), '物件住所': str_(d.address, 300), '物件・建物種別': str_(d.ptype, 30), '使用状況': str_(d.occupancy, 30),
     '売却工程': str_(d.status, 30), '物件の状況': list_(d.features).join('、'), '緊急度': str_(d.urgency, 50), '普段の施工会社で対応できない理由': list_(d.reason).join('、'),
     '希望時期': str_(d.timing, 30), '相談内容': services, '補足説明': str_(d.note, 3000), '写真枚数': photos.count, '写真フォルダ': photos.url,
-    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': pageUrl_(d.page), '対応状況': isTest ? '見送り・失注' : '案件受付', 'メモ': memo.join('／'),
-    '法人ID': '', '営業段階': isTest ? '失注' : '案件相談', '営業経路': route.text, '法人ID(候補・要確認)': candidate
+    '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': pageUrl_(d.page), '対応状況': isTest || indiv ? '見送り・失注' : '案件受付', 'メモ': memo.join('／'),
+    '法人ID': '', '営業段階': isTest || indiv ? '失注' : '案件相談', '営業経路': route.text, '法人ID(候補・要確認)': candidate, '対象区分': indiv ? '対象外（個人直接）' : ''
   };
   // 列の位置ではなく見出しの名前で書く（列の挿入・並べ替えがあってもずれない）
   var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('案件');
@@ -461,7 +480,7 @@ function handleCase_(d, now) {
   if (memo.length) lines.push('メモ：' + memo.join('／'));
   // 通知メールの失敗（日次の送信上限など）は、受付の成否と切り離す：行と写真は保存済みなので、顧客にはエラーを返さない
   try {
-    notify_((isTest ? '[TEST]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
+    notify_((isTest ? '[TEST]' : '') + (indiv ? '[対象外・個人直接]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
   } catch (e4) { console.error(e4); appendCaseMemo_(caseId, '通知失敗'); }
   return { ok: true, caseId: caseId, business_line: line };      // business_line は列挙値（repair_desk／sale_support／unknown）だけで、個人情報ではない
 }

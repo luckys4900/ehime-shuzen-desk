@@ -25,6 +25,7 @@ export function makeAdminEnv(opts = {}) {
   Object.assign(props, { SHEET_ID: 'sheet1', PHOTO_FOLDER_ID: 'folder1', CASE_PREFIX: 'MAT', NOTIFY_EMAIL: 'desk@example.com', LP_BASE_URL: 'https://lp.sample-desk.jp', LP_DEFAULT_PATH: '/repair/', ADMIN_EMAILS: opts.adminEmails === undefined ? 'owner@example.com' : opts.adminEmails,
     SENDER_BLOCK: '――――\n架空デスク株式会社\n運営者：架空 太郎\n連絡先：info@sample-desk.example', PRODUCTION_LP_OK: 'true', FEE_RATE: opts.noFee ? '' : '0.10' });
   if (!opts.noFee) props.FEE_RATE = '0.10'; else delete props.FEE_RATE;
+  if (!opts.noPrereqs) props.SEND_PREREQS = JSON.stringify({ operator: '2026/12/01', domain: '2026/12/01', terms: '2026/12/01', expert: '2026/12/01', startdate: '2027/01/06', google: '2026/12/01', owner: '2026/12/01' });       // 送付の前提条件（試験では、すべて確認済みを既定にする）
   // 台帳の初期状態（setup() 相当）
   const hdr = mock.book('sheet1').hdr, rows = mock.book('sheet1').rows;
   hdr['案件'] = env.CASE_HEADERS.slice(); rows['案件'] = [];

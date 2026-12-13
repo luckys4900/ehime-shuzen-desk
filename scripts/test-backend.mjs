@@ -395,9 +395,9 @@ t('setupSales is idempotent and upgrades a legacy ledger without touching existi
 });
 t('CASE_HEADERS: new columns are appended at the END; sales stages cover the full pipeline', () => {
   const { env } = fresh();
-  assert.deepEqual(J(env.CASE_HEADERS.slice(-6)), ['法人ID', '施工パートナーID', '営業段階', '営業経路', '法人ID(候補・要確認)', '顧客同意(共有)']);
+  assert.deepEqual(J(env.CASE_HEADERS.slice(-13, -7)), ['法人ID', '施工パートナーID', '営業段階', '営業経路', '法人ID(候補・要確認)', '顧客同意(共有)']); assert.deepEqual(J(env.CASE_HEADERS.slice(-7)), ['対象区分', '個人物件', '契約主体確認', '請求先確認', '施工責任確認', '入室許可確認', '個人情報共有同意確認']);
   assert.deepEqual(J(env.CASE_HEADERS.slice(0, LEGACY_CASE_HEADERS.length)), LEGACY_CASE_HEADERS);        // 旧見出し（実物）は先頭に完全一致
-  assert.equal(env.CASE_HEADERS.indexOf('対応状況'), 26); assert.equal(env.CASE_HEADERS[env.CASE_HEADERS.length - 7], 'メモ');
+  assert.equal(env.CASE_HEADERS.indexOf('対応状況'), 26); assert.equal(env.CASE_HEADERS[env.CASE_HEADERS.length - 14], 'メモ');
   assert.deepEqual(J(env.SALES_CASE_STAGES), ['案件相談', '施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金', '失注']);
   for (const k of Object.keys(env.STAGE_MAP)) { assert.ok(env.CASE_STAGES.includes(k), k); assert.ok(env.SALES_CASE_STAGES.includes(env.STAGE_MAP[k]), k); }
   assert.deepEqual(J(env.PARTNER_STATUSES), ['INTERVIEW_PENDING', 'YELLOW', 'GREEN', 'RED', 'TEST_READY']);
@@ -552,6 +552,15 @@ t('guardAdmin_ is deny-by-default: in the intake project (no requireRole_) every
   const { env } = makeEnv({ noAdminRole: true });
   for (const fn of ['setupSales', 'sbApprove', 'sbHold', 'sbExclude', 'sbDraft', 'sbPhone', 'sbToday']) if (typeof env[fn] === 'function') assert.throws(() => env[fn]('C-0001'), /管理者用の機能です/, fn);
   assert.throws(() => env.guardAdmin_(), /管理者用の機能です/);
+});
+t('Phase5 intake: a direct individual (segment 個人 / company = 個人名 / 個人 word) is marked 対象外（個人直接）, stage 失注, not processed; corporate and 法人経由 submissions are unchanged', () => {
+  const { post, rows, col, mails } = fresh();
+  assert.equal(post({ ...base, segment: '個人' }).ok, true); assert.equal(post({ ...base, company: '山田太郎', name: '山田 太郎' }).ok, true); assert.equal(post({ ...base, company: '個人' }).ok, true);
+  assert.equal(post({ ...base, company: '松山不動産', segment: '管理会社' }).ok, true); assert.equal(post({ ...base, company: '山田', name: '山田' }).ok, true); assert.equal(post({ ...base, company: '山田株式会社', name: '山田株式会社' }).ok, true);
+  const r = rows['案件']; assert.equal(r.length, 6);
+  assert.deepEqual(r.map((x) => col(x, '対象区分')), ['対象外（個人直接）', '対象外（個人直接）', '対象外（個人直接）', '', '対象外（個人直接）', '']);
+  assert.deepEqual(r.map((x) => col(x, '営業段階')), ['失注', '失注', '失注', '案件相談', '失注', '案件相談']); assert.match(col(r[0], 'メモ'), /対象外（個人直接）/); assert.equal(col(r[0], '対応状況'), '見送り・失注');
+  assert.match(mails[0].subject, /対象外・個人直接/);
 });
 t('M-03 a notification failure does not fail the submission: row and photos are kept, メモ gets 通知失敗', () => {
   const { post, rows, files, col, mails } = makeEnv({ mailFails: true });

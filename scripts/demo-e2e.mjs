@@ -166,13 +166,20 @@ async function walk(vp, size) {
   flow = '11 その他の画面';
   await click(nav('その他'), 'その他'); await click(btn(A, 'フォローアップ'), 'フォローアップ'); await shot('followups');
   await click(nav('その他'), 'その他'); await click(btn(A, '夜間処理'), '夜間処理'); await shot('night');
+  // Phase 5：営業の流れ（分母つき）・順位変更の記録（2社の比較）・施工パートナー候補（別管理）・送付の前提条件
+  await click(nav('その他'), 'その他'); await click(btn(A, '営業先一覧'), '営業先一覧'); await A.locator('button.card.block').first().waitFor();
+  { const bt = await body(A); assert.match(bt, /営業の流れ（件数）/); assert.match(bt, /評価台帳 \d+社/); assert.match(bt, /送付可能（今）\s*\d+ \/ \d+/); assert.ok(!bt.includes('架空塗装工業'), '施工パートナー候補が、顧客の営業先に出ています'); await shot('funnel'); }
+  await A.locator('button.card.block').filter({ hasText: 'サンプル建物管理有限会社' }).first().click(); await A.locator('summary').filter({ hasText: '順位変更の記録' }).first().click();
+  { const bt = await body(A); assert.match(bt, /変更前の1位：架空管理株式会社/); assert.match(bt, /変更後の1位：サンプル建物管理有限会社/); assert.match(bt, /規約確認済み/); await shot('rank-compare'); }
+  await click(nav('その他'), 'その他'); await click(btn(A, '施工パートナー連携'), '連携'); await A.locator('summary').filter({ hasText: '施工パートナー候補' }).first().click();
+  { const bt = await body(A); assert.match(bt, /架空塗装工業株式会社/); assert.match(bt, /仮想設備サービス株式会社/); }
   // 選んだチャネルのタブは、保存・承認のあとの再描画でも変わらない（勝手に別のタブへ移らない）
   await click(nav('その他'), 'その他'); await click(btn(A, '営業先一覧'), '営業先一覧'); await A.locator('button.card.block').first().click(); await A.locator('[role=tab]').first().waitFor();
   await A.locator('[role=tab]').filter({ hasText: 'フォーム' }).first().click(); assert.equal(await A.locator('[role=tab]').filter({ hasText: 'フォーム' }).first().getAttribute('aria-selected'), 'true');
   await A.locator('summary').filter({ hasText: '営業先の情報' }).click(); await A.locator('details button.primary').filter({ hasText: '保存' }).first().click(); await A.getByText('保存しました').first().waitFor({ timeout: 5000 }); await page.waitForTimeout(500);
   assert.equal(await A.locator('[role=tab]').filter({ hasText: 'フォーム' }).first().getAttribute('aria-selected'), 'true', '保存のあとに、選んだタブが変わった');
   await click(nav('その他'), 'その他'); await click(btn(A, '初期設定・未確定事項'), '初期設定'); await shot('setup');
-  const st = await A.locator('#main').textContent(); assert.match(st, /定時自動実行：無効（公式な確認待ち）/); assert.match(st, /クラウドAI方式/);
+  const st = await A.locator('#main').textContent(); assert.match(st, /定時自動実行：無効（公式な確認待ち）/); assert.match(st, /クラウドAI方式/); assert.match(st, /送付の前提条件/); await A.locator('summary').filter({ hasText: '送付の前提条件' }).first().click(); { const pt = await A.locator('#main').innerText(); for (const w of ['運営者情報', 'ドメイン', '事業条件確定', '専門家確認', '営業開始日', 'Google実環境検証', 'オーナー承認']) assert.ok(pt.includes(w), w); }
   await click(nav('その他'), 'その他'); await click(btn(A, '操作の履歴'), '履歴'); await shot('history'); assert.match(await body(A), /文面承認|フォーム送信/);
   await click(nav('ホーム'), 'ホーム'); await shot('home-end');
   // どの画面にも「次に何をするか」の案内が出ていること（説明書なしで使える）
@@ -224,6 +231,14 @@ await walk('1440', { width: 1440, height: 900 });
   await tap(btn('施工日程を登録'), '日程'); await pp.locator('input[type=date]').nth(0).fill(d(10)); await pp.locator('input[type=date]').nth(1).fill(d(14)); await tap(main('登録する'), '登録');       // （進捗に進むための準備。測定の対象外）
   await pmeasure('進捗更新', async () => { await tap(btn('進み具合を更新'), '進捗'); await tap(btn('着工'), '着工'); await tap(main('更新する'), '更新'); assert.match(await toastP(), /送りました/); await pshot('progress'); });
   await pmeasure('完了報告', async () => { await tap(btn('完了を報告'), '完了'); await inp(pp.locator('input[type=url]'), 'https://drive.google.com/drive/folders/DEMO_fake_photo_0001'); await tap(main('完了を報告する'), '送る'); assert.match(await toastP(), /送りました/); await pshot('complete'); });
+  // Drive写真フォルダの共有解除タスク：案件を失注にすると作られ、案件カードに手順つきで出て、「解除した」で完了（だれが・いつが履歴に残る）
+  { const lost = await admin.evaluate(() => __demo.syncCall('adminLost', ['MAT-20261205-001', '顧客が見送りを決めたため（デモ）'])); assert.equal(lost.ok, true, JSON.stringify(lost));
+    await admin.reload(); await admin.waitForTimeout(800); const AF = admin.frameLocator('#f-admin'); await AF.locator('nav.bottom button').filter({ hasText: '案件' }).first().click();
+    const kc = AF.locator('.card').filter({ hasText: 'MAT-20261205-001' }).first(); await kc.waitFor({ timeout: 8000 }); const kt = await kc.innerText();
+    assert.match(kt, /Drive写真フォルダの共有を解除（架空施工サービス/); assert.match(kt, /共有」を押す/); assert.match(kt, /アカウントを外す/);
+    await kc.getByRole('button', { name: '解除した', exact: true }).click(); await AF.locator('.sheet button').filter({ hasText: '解除した' }).click(); await AF.getByText('記録しました').first().waitFor({ timeout: 5000 });
+    const hist = await admin.evaluate(() => __demo.syncCall('adminHistory', [30])); assert.ok(hist.items.some((x) => x.field === '確認タスク完了' && /解除した/.test(x.after) && x.who), '履歴に残っていません');
+    assert.ok(!(await AF.locator('.card').filter({ hasText: 'MAT-20261205-001' }).first().innerText()).includes('Drive写真フォルダの共有を解除（')); }
   assert.deepEqual(bad, []); assert.deepEqual(perrs, []);
   report.requests.push(`iPhone: file:// 以外のリクエスト ${bad.length}件`);
   await ctx.close();

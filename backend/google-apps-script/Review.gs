@@ -194,6 +194,7 @@ function importAuditItem_(it, now) {
   if (!cid) return { ok: false, reason: '法人IDが見つからない（先に営業先評価を取り込む）' };
   var ch = channelKey_(it.channel);
   if (!ch) return { ok: false, reason: 'channel は email／form／phone' };
+  var cof = findCompanyById_(cid); if (cof && partnerSideNameOfCompany_(cof.row.o)) return { ok: false, reason: '施工パートナー候補（協力会社）と同じ会社です。顧客向けの文面は取り込みません' };
   var ver = it.version;
   if (!(typeof ver === 'number' && isFinite(ver) && ver >= 0) && !(typeof ver === 'string' && /^[A-Za-z0-9._\-]{1,20}$/.test(ver))) return { ok: false, reason: 'version が不正' };
   var body = typeof it.body === 'string' ? it.body : '', subject = typeof it.subject === 'string' ? it.subject.replace(/[\r\n]+/g, ' ').trim() : '';
