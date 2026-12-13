@@ -718,7 +718,7 @@
       var d = new Date();
       return d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
     }
-    function showDone(caseId, demo) {
+    function showDone(caseId, demo, ctype) {
       form.hidden = true;
       document.querySelector('.stepper').hidden = true;
       statusBox.hidden = true;
@@ -731,6 +731,11 @@
         ? 'このサイトは営業提案用のデモで、送信先に接続していないため、実際には送信されていません。本番では、写真と内容を確認し、担当者から対応方法をご連絡します（下の形式の受付番号もお知らせします）。'
         : '写真と内容を確認し、担当者から対応方法をご連絡します。お問い合わせの際は、下の受付番号をお伝えください。';
       done.querySelector('.case-done__label').textContent = demo ? '入力内容の確認まで完了しました（デモ）' : 'ご相談を受け付けました';
+      // 個人（直接）の送信は対象外。連絡を約束する文言は出さない
+      if (ctype === '個人') {
+        document.getElementById('case-text').textContent = '個人の方からの直接のご相談は、お受けしていません。対象外としてお取り扱いします（ご連絡しない場合があります）。管理会社・仲介会社など、法人を通じてご相談ください。';
+        if (!demo) done.querySelector('.case-done__label').textContent = '送信を受け付けました（対象外）';
+      }
       done.querySelector('.case-done__id-label').textContent = demo ? '受付番号の表示例' : '受付番号';
       done.focus({ preventScroll: true });
       done.scrollIntoView({ block: 'center' });
@@ -766,7 +771,7 @@
       delete payload.website;
       if (!ENDPOINT) {
         track('form_submit', { mode: 'demo', services: payload.services.join(','), photos: photos.length });
-        showDone((CONFIG.casePrefix || 'MAT') + '-' + today() + '-001', true);
+        showDone((CONFIG.casePrefix || 'MAT') + '-' + today() + '-001', true, payload['お客様の種別']);
         return;
       }
       btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = '送信しています…';
@@ -776,7 +781,7 @@
           var id = res.data && res.data.caseId;
           track('form_submit', { mode: 'live', services: payload.services.join(','), photos: photos.length, case_id: id || '' });
           clearDraft();
-          showDone(id, false);
+          showDone(id, false, payload['お客様の種別']);
         } else if (res.reason === 'busy') {
           showError(busyHtml());
         } else if (res.reason === 'network') {

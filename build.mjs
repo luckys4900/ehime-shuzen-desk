@@ -219,7 +219,7 @@ function footer(site, root, siteBase, page) {
     <div class="site-footer__brand">
       ${logo(site, siteBase || './')}
       <p>${site.footerText}</p>
-      <p class="site-footer__area">対応エリア：${site.footerArea || AREA_STATEMENT}</p>
+      <p class="site-footer__area">受付エリア：${site.footerArea || AREA_STATEMENT}</p>
       ${site.cta && !isPartner ? `<div class="site-footer__cta"><a class="btn btn--primary" href="${siteBase}#form" data-intent="quote" data-track="cta_click" data-track-pos="footer">${site.cta}</a><p>${subHtml(site.ctaSub)}</p></div>` : ''}
       ${operatorHtml()}
     </div>
@@ -299,8 +299,8 @@ function jsonLd(page, site, canonical, html) {
     { '@type': 'WebPage', '@id': canonical + '#webpage', url: canonical, name: page.title, description: page.description, inLanguage: lang, isPartOf: { '@id': home + '#website' } },
   ];
   if (page.home) {
-    // 対応エリアは、同じページの「対応エリア」欄の「主な対応エリア」に載っている市町をそのまま使う
-    const areaRow = (html.match(/<section[^>]*id="area-map"[\s\S]*?<\/section>/) || [''])[0].match(/主な対応エリア<\/th><td><strong>([\s\S]*?)<\/strong>/);
+    // 受付エリアは、同じページの「受付エリア」欄に載っている地域名をそのまま使う
+    const areaRow = (html.match(/<section[^>]*id="area-map"[\s\S]*?<\/section>/) || [''])[0].match(/受付エリア<\/th><td><strong>([\s\S]*?)<\/strong>/);
     const areas = areaRow ? [...areaRow[1].matchAll(/<span class="nw">([^<]+)<\/span>/g)].map((m) => m[1]) : [];
     graph.push({
       '@type': 'Service', '@id': home + '#service', name: site.name, serviceType: '建物修繕の相談窓口', description: AREA_STATEMENT, url: home,

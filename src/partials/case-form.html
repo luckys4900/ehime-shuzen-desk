@@ -19,19 +19,20 @@
               <label class="choice"><input type="radio" name="intent" value="対応可否の確認" data-intent="feasibility"><span>まず対応できるか確認したい</span></label>
             </div>
           </div>
-<div class="field field--stack" data-field="お客様の種別">
-<span class="field__label" id="ctype-label"><span class="req">必須</span>お客様の種別</span>
-<div>
-<div class="choices" role="radiogroup" aria-labelledby="ctype-label" aria-describedby="ctype-note お客様の種別-err">
-<label class="choice"><input type="radio" name="お客様の種別" value="法人" required><span>法人・事業者</span></label>
-<label class="choice"><input type="radio" name="お客様の種別" value="法人経由の個人物件"><span>管理会社・仲介会社などを通じた個人物件のご相談</span></label>
-<label class="choice"><input type="radio" name="お客様の種別" value="個人"><span>個人（直接のご相談）</span></label>
-</div>
-<p class="field__hint" id="ctype-note" role="status" hidden>個人の方からの直接のご相談はお受けしていません。管理会社・仲介会社など、法人を通じてご相談ください。{{individual_note}}このまま送信することもできますが、対象外としてお取り扱いします。</p>
-<p class="field__err" id="お客様の種別-err" aria-live="polite"></p>
-</div>
-</div>
-{{form_step1}}          <div class="cstep__nav">
+          <div class="field field--stack" data-field="お客様の種別">
+            <span class="field__label" id="ctype-label"><span class="req">必須</span>お客様の種別</span>
+            <div>
+              <div class="choices" role="radiogroup" aria-labelledby="ctype-label" aria-describedby="ctype-note お客様の種別-err">
+                <label class="choice"><input type="radio" name="お客様の種別" value="法人" required><span>法人・事業者</span></label>
+                <label class="choice"><input type="radio" name="お客様の種別" value="法人経由の個人物件"><span>管理会社・仲介会社などを通じた個人物件のご相談</span></label>
+                <label class="choice"><input type="radio" name="お客様の種別" value="個人"><span>個人（直接のご相談）</span></label>
+              </div>
+              <p class="field__hint" id="ctype-note" role="status" hidden>個人の方からの直接のご相談はお受けしていません。管理会社・仲介会社など、法人を通じてご相談ください。{{individual_note}}このまま送信することもできますが、対象外としてお取り扱いします。</p>
+              <p class="field__err" id="お客様の種別-err" aria-live="polite"></p>
+            </div>
+          </div>
+          {{form_step1}}
+          <div class="cstep__nav">
             <button type="button" class="btn btn--primary btn--block" data-next="2">次へ（{{step2_label}}）</button>
           </div>
         </fieldset>

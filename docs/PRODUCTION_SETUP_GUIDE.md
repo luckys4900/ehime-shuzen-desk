@@ -128,22 +128,34 @@
 
 1. 運営専用の Google アカウントで 2段階認証をオンにする（https://myaccount.google.com/security）。
 2. https://script.google.com/home/usersettings で「Google Apps Script API」を**オン**にする（オフだと `clasp` が「API が有効でない」と失敗する）。
-3. Node.js 22 以上（LTS）を入れ、`scripts\clasp\1-install-clasp.bat`（中身は `npm install -g @google/clasp`）を実行。
+3. Node.js 22 以上（LTS）を入れ、`scripts\clasp\1-install-clasp.bat`（中身は `npm install -g @google/clasp@3.4.1`。動作確認した版に固定）を実行。
 4. `scripts\clasp\2-login.bat`（中身は `clasp login`）。ブラウザで運営アカウントを選んで許可する。
 
 **clasp について（公式資料で確認した内容）**：Google の公式ツール（github.com/google/clasp、developers.google.com/apps-script/guides/clasp）。使うコマンドは `clasp login`・`clasp create --type standalone|sheets --parentId …`・`clasp push`・`clasp deploy`。`.clasp.json`（scriptId と `rootDir`）で対象を指す。公式のREADMEには、バージョン3では**標準のOAuthクライアントが2027年3月1日に無効になる**予定と書かれている。その日以降は、自分の Google Cloud で作ったクライアントで `clasp login --creds <ファイル>` を使う必要が出る（その `creds` ファイルは秘密。リポジトリに入れない。手順は公式READMEで最新を確認）。2027-01 の開始には影響しないが、運用を続けるうえで覚えておく。コマンド名は版で変わる（例：`deploy -i` は `update-deployment`）ので、迷ったら `clasp --help`。
 
 ### 3-2. `setup-gas` で作成と送信
 
-`scripts\clasp\3-setup-gas.bat` をダブルクリック（テスト用は `3-setup-gas-test.bat`）。中身は `node scripts/clasp/setup-gas.mjs`：
+`scripts\clasp\3-setup-gas.bat` をダブルクリック（テスト用は `3-setup-gas-test.bat`）。台帳のURLを聞かれる（1回目は空のまま Enter）。試し実行の内容を見て `y` で実行。中身は `node scripts/clasp/setup-gas.mjs`：
+
+（実装メモ：clasp は shell を使わず起動し、Windows では `cmd.exe /d /s /c` に引数を自前で引用して渡します。空白・日本語を含むプロジェクト名が分割されないことは `node scripts/clasp/test-lib.mjs` で確認できます。）
 
 1. `dist-gas/` をビルドする（`node scripts/build-gas.mjs` と同じ。3つの `appsscript.json` に、権限とウェブアプリの設定の下書きが入る）。
 2. ①公開受付・③パートナーを単体プロジェクトとして `clasp create` し、`private/clasp/<環境>/<プロジェクト>/.clasp.json` を作る（`private/` は git 管理外）。
-3. **②管理画面は、台帳ができてから**：`clasp create --type sheets --parentId 【台帳ID】`。台帳は①の `setup()` が作るため、1回目は②を後回しにし、台帳IDを付けて再実行します（`3-setup-gas.bat 台帳のURL`）。
+3. **②管理画面は、台帳ができてから**：`clasp create --type sheets --parentId 【台帳ID】`。台帳は①の `setup()` が作るため、1回目は②を後回しにし、2回目に台帳のURLを聞かれたら貼り付けて再実行します。
 4. 各プロジェクトを `clasp push --force`（`create` が雛形の `appsscript.json` を書くことがあるため、作成後にビルドし直してから送る）。
 5. 残りの手作業を画面に出す。
 
-オプション：`--dry-run`（何も作らず、実行する予定のコマンドだけ出す。`3-setup-gas-dryrun.bat`）・`--env test|prod`・`--only intake,admin,partner`・`--sheet-id`・`--link <名前>=<scriptId>`（既存プロジェクトに連携）・`--push-only`（`4-update-code.bat`。コードを直したあとの更新）。このスクリプトが呼ぶ clasp のコマンドは `create` と `push` だけで、`deploy`・`login`・プロパティの設定は呼びません。
+オプション：`--partner <短い名前>`（協力会社の追加。下の3-2b）・`--dry-run`（何も作らず、実行する予定のコマンドだけ出す。`3-setup-gas-dryrun.bat`）・`--env test|prod`・`--only intake,admin,partner`・`--sheet-id`・`--link <名前>=<scriptId>`（既存プロジェクトに連携）・`--push-only`（`4-update-code.bat`。コードを直したあとの更新）。このスクリプトが呼ぶ clasp のコマンドは `create` と `push` だけで、`deploy`・`login`・プロパティの設定は呼びません。
+
+### 3-2b. 協力会社を追加する（2社目以降）
+
+**設計：③パートナー画面は、1社につき1つの単体プロジェクト**にします（1社＝専用シート1枚＝③1つ＝`PARTNER_SHEET_ID`・`PARTNER_EMAILS`・デプロイURLが各1つ）。③は1つの `PARTNER_SHEET_ID` しか持たないため、1つの③に2社を入れる・1枚のシートを2社で共有することはしません（他社の案件が見えるため）。管理側（②）は「メール → シートID」の対応表（`PARTNER_SHEETS`）で、会社ごとに別のシートへ書き分けます。
+
+1. `scripts\clasp\5-add-partner.bat`（中身は `node scripts/clasp/setup-gas.mjs --partner <短い名前>`。テスト用は `5-add-partner-test.bat`）。`private/clasp/<環境>/partner-<短い名前>/` に専用の `.clasp.json` ができ、①②や1社目の③には触れない。
+2. その③で：専用のパートナー用シートを作る（第3-6節）→ `PARTNER_SHEET_ID`・`PARTNER_EMAILS`（その会社のメールだけ）・`OWNER_EMAIL` → デプロイ（第3-4節の③と同じ設定）→ そのURLをその会社だけに渡す。
+3. ②の「初期設定 → 施工パートナーのシート」に、メールとシートIDを追加。協力事業者の状態を `GREEN`／`TEST_READY` にする。
+4. `GOOGLE_ENV_VERIFICATION.md` の T14 で、他社のものが見えないことを確認する。
+5. コードを更新するときは `4-update-code.bat`（作成済みの `partner-*` も一緒に送る）。
 
 ### 3-3. ①の `setup()`・プロパティ・デプロイ
 

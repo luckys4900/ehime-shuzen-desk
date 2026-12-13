@@ -439,7 +439,7 @@ async function caseSend(handler, site = 'sale', e2e = false) {
   await btn.click(); await btn.click({ force: true }).catch(() => {});
   await p2.waitForTimeout(900);
   const e2eNotice = await p2.evaluate(() => { const n = document.querySelector('.e2e-note'); const b = document.querySelector('#case-form button[type="submit"]'); return n ? n.textContent + '|' + (n.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? 'before-submit' : 'after') : ''; });
-  const out = await p2.evaluate((line) => ({ done: !document.getElementById('case-done').hidden, id: document.getElementById('case-id').textContent, err: document.querySelector('[data-status-for="case-form"]').hidden ? '' : document.querySelector('[data-status-for="case-form"]').textContent, draft: (() => { try { return localStorage.getItem('osd-case-draft-v1-' + line); } catch (e) { return 'x'; } })(), thumbs: document.querySelectorAll('.js-thumbs li').length, disabled: document.querySelector('#case-form button[type="submit"]').disabled }), site === 'sale' ? 'sale_support' : 'repair_desk');
+  const out = await p2.evaluate((line) => ({ doneText: document.getElementById('case-text').textContent, done: !document.getElementById('case-done').hidden, id: document.getElementById('case-id').textContent, err: document.querySelector('[data-status-for="case-form"]').hidden ? '' : document.querySelector('[data-status-for="case-form"]').textContent, draft: (() => { try { return localStorage.getItem('osd-case-draft-v1-' + line); } catch (e) { return 'x'; } })(), thumbs: document.querySelectorAll('.js-thumbs li').length, disabled: document.querySelector('#case-form button[type="submit"]').disabled }), site === 'sale' ? 'sale_support' : 'repair_desk');
   out.url = p2.url();
   await p2.close();
   out.e2eNotice = e2eNotice;
@@ -456,6 +456,7 @@ if (live.bodies.length !== 1) fail('live send count ' + live.bodies.length); els
   QA_CTYPE_OVERRIDE = null;
   const ji = JSON.parse(ind.bodies[0] || '{}');
   if (ji['お客様の種別'] !== '個人' || !ind.out.done) fail('個人（直接）の送信が止まった、または種別が送られていない: ' + ji['お客様の種別'] + ' done=' + ind.out.done); else ok('個人（直接）でも送信でき、お客様の種別=個人 が送られる（台帳側で対象外）');
+  if (/担当者から対応方法をご連絡します/.test(ind.out.doneText) || !/対象外/.test(ind.out.doneText)) fail('個人（直接）の完了文が連絡を約束している: ' + ind.out.doneText); else ok('個人（直接）の完了画面は、対象外と案内し、連絡を約束しない');
   const jj = JSON.parse(jr.bodies[0] || '{}');
   if (jj['お客様の種別'] !== '個人') fail('repair payload お客様の種別: ' + jj['お客様の種別']); else ok('repair payload carries お客様の種別');
   const viaCorp = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'MAT-20261005-010' }) }), 'repair');
