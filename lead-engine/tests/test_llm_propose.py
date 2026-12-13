@@ -156,19 +156,20 @@ class ProposeTests(DataDirTest):
 
     def test_generates_from_verified_fields_only(self):
         self.write_queue([self.queue_row()])
-        r = propose.run(self.dd, dict(self.env, LP_BASE_URL='https://lp.example.invalid/?x=1'))
+        lpenv = dict(self.env, LP_BASE_URL='https://lp.example.invalid/?x=1')
+        r = propose.run(self.dd, lpenv)
         self.assertEqual(r['generated'], 1)
         with open(os.path.join(self.dd, 'proposals', 'L-test0001.md'), encoding='utf-8') as fh:
             md = fh.read()
         for s in ['なぜ今', '原状回復工事の見積合わせを公告します', '【仮説・先方には未確認】', '電話台本', '初回メール', '訪問時の確認点', 'フォローアップ', '想定される反論', '施工パートナーへの確認事項',
-                  'utm_source=lead-engine', 'x=1&utm_source']:
+                  'utm_source=sales&utm_medium=email&utm_campaign=2027q1&ref={法人ID}', 'x=1&utm_source', '入力フィンガープリント：']:
             self.assertIn(s, md)
         self.assertEqual(propose.check_banned(propose.Doc().t(md.replace('「', '').replace('」', '')).own_text()), [])
         out = self.read_csv('proposals-20261213.csv')
         self.assertIn('件名', out[0]['営業文面'])
         self.assertIn('名乗る', out[0]['電話台本'])
         # idempotent
-        self.assertEqual(propose.run(self.dd, self.env)['generated'], 0)
+        self.assertEqual(propose.run(self.dd, lpenv)['generated'], 0)
 
     def test_export_for_crm_has_no_decisions(self):
         self.write_queue([self.queue_row()])
@@ -201,14 +202,14 @@ class ProposeTests(DataDirTest):
 
     def test_generation_fails_when_template_would_say_banned(self):
         orig_lp = propose.lp_link
-        propose.lp_link = lambda row, env=None: '無料相談はこちら'
+        propose.lp_link = lambda row, env=None, *a, **k: '無料相談はこちら'
         try:
             with self.assertRaises(propose.BannedWording):
                 propose.build(self.queue_row())
         finally:
             propose.lp_link = orig_lp
         self.write_queue([self.queue_row()])
-        propose.lp_link = lambda row, env=None: '24時間対応'
+        propose.lp_link = lambda row, env=None, *a, **k: '24時間対応'
         try:
             r = propose.run(self.dd, self.env)
         finally:

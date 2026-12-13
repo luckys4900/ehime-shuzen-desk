@@ -3,6 +3,8 @@
 {"trades": {"一般的な建物修繕": "confirmed", ...}, "core_areas": [...], "case_areas": [...],
  "qualifications_held": ["建設業許可", ...], "unstated_qualifications_ok": false}
 """
+import hashlib
+import json
 import os
 
 from .common import read_json
@@ -19,6 +21,10 @@ class Capability:
         if dd:
             cfg.update(read_json(os.path.join(dd, 'capability.json'), {}))
         self.cfg = cfg
+
+    def digest(self):
+        """Hash of the settings that decide the gates (part of a proposal's input fingerprint)."""
+        return hashlib.sha256(json.dumps(self.cfg, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()[:16]
 
     def trade_state(self, trade):
         return self.cfg['trades'].get(trade, 'unconfirmed')

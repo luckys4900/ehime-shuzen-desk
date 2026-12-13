@@ -67,7 +67,8 @@ const SITES = {
     dir: null, slug: '', name: '愛媛修繕デスク・売却前おまかせデスク', sub: '松山周辺の事業者様向け 相談窓口', subJa: true,
     theme: 'theme-hub', siteType: 'hub', businessLine: '', themeColor: '#1e3d38', og: 'og.png',
     nav: [{ href: 'repair/', label: '愛媛修繕デスク', root: true }, { href: 'sale-support/', label: '売却前おまかせデスク', root: true }],
-    footerText: '松山周辺の法人・事業者様、不動産会社様向けの相談窓口',
+    footerText: '愛媛県の法人・事業者様、不動産会社様向けの相談窓口',
+    footerArea: '<span class="nw">愛媛県</span>（案件によりご相談）',
   },
 };
 

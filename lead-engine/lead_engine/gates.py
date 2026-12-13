@@ -2,6 +2,7 @@
 from .keywords import QUAL_WORDS, ROUTE_WORDS, has_any
 from .classify import text_of
 from .common import nfkc
+from .channels import sales_route_gate
 
 PASS, PENDING, FAIL = 'pass', '確認待ち', 'fail'
 
@@ -31,6 +32,10 @@ def evaluate(item, cls, cap, ctx):
         res.append(('route', PASS, ''))
     else:
         res.append(('route', PENDING, '公式の営業・応募窓口を確認できない'))
+    # 3b sales route: an explicit channel record + evidence quote. Fetchable information never implies a contactable window.
+    rec = ctx.get('channel') or dict(channel='', evidence='', window_text='', flags=set())
+    st, note = sales_route_gate(rec)
+    res.append(('sales_route', {'pass': PASS, 'fail': FAIL}.get(st, PENDING), note))
     # 4 area
     if item.get('area_source') == 'org_address':
         res.append(('area', PENDING, '発注元の所在地のみ（工事場所は未確認）'))

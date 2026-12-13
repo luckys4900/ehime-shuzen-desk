@@ -78,10 +78,12 @@ class GateAndPriorityTests(DataDirTest):
 
     def test_all_gates_pass_only_when_everything_known(self):
         self.reg()
-        it = mk_item('松山市 原状回復工事 見積合わせ', '松山市 原状回復工事 見積合わせ 建設業許可 お問い合わせ 提出期限 令和8年12月25日', deadline='2026-12-25', area='松山市', area_source='text')
+        it = mk_item('松山市 原状回復工事 見積合わせ', '松山市 原状回復工事 見積合わせ 建設業許可 お問い合わせ 提出期限 令和8年12月25日', deadline='2026-12-25', area='松山市', area_source='text',
+                     contact_channel='FORM_OK', channel_evidence='お問い合わせフォームからご連絡ください')
         self.run_pipeline([it], cfg={'qualifications_held': ['建設業許可']})
         q = self.queue()[0]
         self.assertEqual(q['gate_status'], 'pass', q['gate_reasons'])
+        self.assertEqual((q['sales_channel'], q['channel_evidence']), ('FORM_OK', 'お問い合わせフォームからご連絡ください'))
         self.assertEqual(q['company_fit'], '適合')
         self.assertIn('締切 2026-12-25（残り12日）', q['why_now'])
 

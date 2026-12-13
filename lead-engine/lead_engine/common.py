@@ -135,9 +135,35 @@ def find_dates(text, ref=None):
 
 
 # ---------------- ids ----------------
-def item_id(source_url, title, deadline):
-    key = '|'.join([norm_url(source_url), norm_text(title), deadline or ''])
+def item_id(source_url, title, deadline=''):
+    """Identity of a listing = its URL + title. The deadline is deliberately NOT part of it: a changed deadline on the same
+    notice is a REFRESH of the same item (so a prior approval can be invalidated), not a new lead."""
+    key = '|'.join([norm_url(source_url), norm_text(title)])
     return 'L-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:14]
+
+
+SIG_FIELDS = ('title', 'org', 'area', 'source_url', 'deadline', 'posted_date', 'raw_quote', 'text', 'finding_status',
+              'contact_channel', 'channel_evidence', 'contact_window_text', 'contact_flags')
+
+
+def item_sig(item):
+    """Fingerprint of the fetched content of a candidate (NOT of fetched_at): the same page fetched again gives the same sig."""
+    key = '\x1f'.join(str(item.get(k, '') or '') for k in SIG_FIELDS)
+    return hashlib.sha256(key.encode('utf-8')).hexdigest()[:16]
+
+
+def latest_by_id(items):
+    """Last occurrence of each item_id wins (a refreshed candidate is appended again); first-seen order is kept."""
+    out = {}
+    for it in items:
+        iid = it.get('item_id')
+        if iid:
+            out[iid] = it
+    return out
+
+
+def sha16(*parts):
+    return hashlib.sha256('\x1f'.join(str(p) for p in parts).encode('utf-8')).hexdigest()[:16]
 
 
 # ---------------- files ----------------

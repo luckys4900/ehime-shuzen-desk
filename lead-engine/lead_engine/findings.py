@@ -7,7 +7,7 @@ a preparatory action for the partner, never S1.
 import os
 import re
 
-from .common import col, find_dates, item_id, nfkc, read_csv, read_jsonl, append_jsonl, today
+from .common import col, find_dates, item_id, item_sig, latest_by_id, nfkc, read_csv, read_jsonl, append_jsonl, today
 from .keywords import areas_in, partner_hits
 from .registry import first_url
 
@@ -42,7 +42,8 @@ def items_from_findings(path, ref=None):
             area_source='text' if in_title else ('org_address' if basis_area else ''),
             source_url=url, found_on=url, fetched_at=col(r, '取得日'), posted_date=_date(col(r, '掲載日'), ref), deadline=deadline,
             raw_quote=quote, text=text[:1500], qualifications_text=qual, route=col(r, 'ルート'), source_id='manual-findings',
-            origin='manual', finding_status=col(r, '状態')))
+            origin='manual', finding_status=col(r, '状態'),
+            contact_channel=col(r, '営業チャネル'), channel_evidence=col(r, 'チャネル根拠'), contact_window_text=col(r, '窓口の文面'), contact_flags=col(r, '窓口フラグ')))
     return items
 
 
@@ -50,7 +51,7 @@ def ingest(dd, run_id='', env=None, filename='live-findings.csv'):
     path = os.path.join(dd, filename)
     if not os.path.exists(path):
         return dict(status='skipped', items=0, detail=f'{filename} not found')
-    existing = {c['item_id'] for c in read_jsonl(os.path.join(dd, 'candidates.jsonl'))}
-    new = [dict(i, run_id=run_id) for i in items_from_findings(path, today(env)) if i['item_id'] not in existing]
+    existing = {k: item_sig(v) for k, v in latest_by_id(read_jsonl(os.path.join(dd, 'candidates.jsonl'))).items()}
+    new = [dict(i, run_id=run_id) for i in items_from_findings(path, today(env)) if existing.get(i['item_id']) != item_sig(i)]    # new, or changed since last time (a refresh)
     append_jsonl(os.path.join(dd, 'candidates.jsonl'), new)
     return dict(status='ok', items=len(new), detail='')

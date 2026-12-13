@@ -1,9 +1,9 @@
-"""python -m lead_engine {discover|monitor sync|monitor pull|monitor check-defaults|pipeline|propose|export|run-nightly|status|fetch|ingest-findings}"""
+"""python -m lead_engine {discover|monitor sync|monitor pull|monitor check-defaults|pipeline|propose|export|push|pull-capability|run-nightly|status|fetch|ingest-findings}"""
 import argparse
 import json
 import sys
 
-from . import discover, findings, monitor, nightly, pipeline, propose
+from . import discover, findings, monitor, nightly, pipeline, propose, push
 from .common import ConfigError, data_dir
 from .fetch import Fetcher
 
@@ -26,6 +26,8 @@ def main(argv=None, env=None):
     sp.add_parser('pipeline').add_argument('--no-llm', action='store_true')
     sp.add_parser('propose')
     sp.add_parser('export')
+    sp.add_parser('push', help='POST the queue rows + the last run status to the GAS web app (env GAS_WEBAPP_URL, LEAD_IMPORT_TOKEN)')
+    sp.add_parser('pull-capability', help='fetch the partner capability ledger from the GAS web app into capability.json')
     sp.add_parser('run-nightly')
     sp.add_parser('status')
     sp.add_parser('ingest-findings')
@@ -80,6 +82,16 @@ def main(argv=None, env=None):
         if a.cmd == 'export':
             _print(propose.export(dd, env))
             return 0
+        if a.cmd == 'push':
+            from .common import read_json
+            st = read_json(nightly._state_path(dd), {})
+            r = push.push(dd, st, env) if st else dict(status='skipped', detail='no nightly-state.json: run run-nightly first')
+            _print(r)
+            return 0 if r['status'] in ('ok', 'skipped') else 1
+        if a.cmd == 'pull-capability':
+            r = push.pull_capability(dd, env)
+            _print(r)
+            return 0 if r['status'] in ('ok', 'skipped') else 1
         if a.cmd == 'ingest-findings':
             _print(findings.ingest(dd, env=env))
             return 0

@@ -6,7 +6,7 @@ to manual-review.csv and is never fetched. Newly seen external sites go to sourc
 """
 import os
 
-from .common import append_csv, append_jsonl, col, host_key, norm_company, now_iso, read_csv, read_jsonl, today
+from .common import append_csv, append_jsonl, col, host_key, item_sig, latest_by_id, norm_company, now_iso, read_csv, read_jsonl, today
 from .extract import items_from_page
 from .registry import Registry
 
@@ -50,7 +50,7 @@ def run(dd, fetcher, run_id='', env=None):
         return out
     names = master_names(dd)
     ref = today(env)
-    existing = {c['item_id'] for c in read_jsonl(os.path.join(dd, 'candidates.jsonl'))}
+    existing = {k: item_sig(v) for k, v in latest_by_id(read_jsonl(os.path.join(dd, 'candidates.jsonl'))).items()}
     for s in seeds:
         url, query, sid = col(s, 'seed_url'), col(s, 'query'), col(s, 'source_id')
         if not url:
@@ -78,8 +78,8 @@ def run(dd, fetcher, run_id='', env=None):
         out['fetched'] += 1
         items, outside = items_from_page(url, r['data'], now_iso(), ref, source_id=row['id'], route=row['route'],
                                          org_default='', master_names=names)
-        new = [dict(i, run_id=run_id) for i in items if i['item_id'] not in existing]
-        existing.update(i['item_id'] for i in new)
+        new = [dict(i, run_id=run_id) for i in items if existing.get(i['item_id']) != item_sig(i)]     # new, or changed (deadline, status ...) = refresh
+        existing.update({i['item_id']: item_sig(i) for i in new})
         append_jsonl(os.path.join(dd, 'candidates.jsonl'), new)
         out['items'] += len(new)
         out['proposals'] += _propose(dd, reg, outside, url)
