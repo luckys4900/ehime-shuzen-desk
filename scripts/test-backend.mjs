@@ -562,6 +562,16 @@ t('Phase5 intake: a direct individual (segment 個人 / company = 個人名 / �
   assert.deepEqual(r.map((x) => col(x, '営業段階')), ['失注', '失注', '失注', '案件相談', '失注', '案件相談']); assert.match(col(r[0], 'メモ'), /対象外（個人直接）/); assert.equal(col(r[0], '対応状況'), '見送り・失注');
   assert.match(mails[0].subject, /対象外・個人直接/);
 });
+t('Phase5 intake: the form field お客様の種別 decides 個人 / 法人 / 法人経由の個人物件 (no name guessing when 法人 or 法人経由 is stated; 法人経由 sets 個人物件)', () => {
+  const { post, rows, col } = fresh();
+  assert.equal(post({ ...base, 'お客様の種別': '個人' }).ok, true);
+  assert.equal(post({ ...base, company: '山田', name: '山田', 'お客様の種別': '法人経由の個人物件' }).ok, true);
+  assert.equal(post({ ...base, company: '山田', name: '山田', 'お客様の種別': '法人' }).ok, true);
+  const r = rows['案件']; assert.equal(r.length, 3);
+  assert.deepEqual(r.map((x) => col(x, '対象区分')), ['対象外（個人直接）', '', '']);
+  assert.deepEqual(r.map((x) => col(x, '営業段階')), ['失注', '案件相談', '案件相談']);
+  assert.deepEqual(r.map((x) => col(x, '個人物件')), ['', 'はい', '']);
+});
 t('M-03 a notification failure does not fail the submission: row and photos are kept, メモ gets 通知失敗', () => {
   const { post, rows, files, col, mails } = makeEnv({ mailFails: true });
   const r = post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });

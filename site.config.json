@@ -12,9 +12,9 @@
     "licensePolicy": null
   },
   "salePolicies": {
-    "_comment": "売却前おまかせデスクのヒーロー直下に出す取引方針。true にした項目だけを表示します。事業方針として確定してから true にしてください（docs/business-assumptions.md）。",
-    "oneJob": true,
-    "freeConsultation": true,
+    "_comment": "売却前おまかせデスクのヒーロー直下に出す取引方針。true にした項目だけを表示します。事業方針として確定してから true にしてください（docs/business-assumptions.md）。oneJob（1案件から）と freeConsultation（相談無料）は、2026-12-13 のオーナー決定で未確認の条件として外しました。build.mjs の policies 一覧からも削除しているため、true にしても表示されません。確定した場合は、build.mjs に表示ラベルを戻してから true にしてください。",
+    "oneJob": null,
+    "freeConsultation": null,
     "existingVendorsOk": true,
     "competitiveQuotesWelcome": null,
     "noRetainer": null

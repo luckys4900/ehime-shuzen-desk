@@ -30,15 +30,28 @@ const PHONE_HREF = PHONE ? 'tel:' + PHONE.replace(/[^\d+]/g, '') : '';
 // 区切りの位置でだけ改行させる
 const subHtml = (t) => t.split(' ｜ ').map((x) => `<span class="nw">${x}</span>`).join('<span class="sub-sep"> ｜ </span>');
 
+/* ---------- 受付エリア（2026-12-13 オーナー決定）：全ページ共通の文言 ----------
+   愛媛県全域の法人・事業者様からのご相談を受け付ける。対応できるかは案件ごとに判断する（どこでも対応できる、とは書かない）。
+   ページ本文では {{area_statement}} / {{area_lead}} / {{area_note}} / {{individual_note}} を使い、言い回しを1か所で管理する。
+   scripts/qa.mjs が dist/ の全ページでこの文言を検査する。 */
+const AREA_LEAD = '愛媛県全域の法人・事業者様からのご相談を受け付けます。';
+const AREA_NOTE = '対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。';
+const AREA_STATEMENT = AREA_LEAD + AREA_NOTE;
+const INDIVIDUAL_NOTE = '所有者様・入居者様など個人が関わる案件は、管理会社・仲介会社など法人を通じたご相談に限り、契約当事者・請求先・責任の所在・立入りの承諾・個人情報の取扱いを確認のうえ、案件ごとに判断します。';
+const EHIME_MUNICIPALITIES = ['松山市', '今治市', '新居浜市', '西条市', '四国中央市', '上島町', '伊予市', '東温市', '久万高原町', '松前町', '砥部町', '宇和島市', '八幡浜市', '大洲市', '西予市', '内子町', '伊方町', '松野町', '鬼北町', '愛南町'];
+const OTHER_EHIME = 'その他（愛媛県内）';
+const AREA_OPTIONS_HTML = [...EHIME_MUNICIPALITIES, OTHER_EHIME].map((a) => `<option>${a}</option>`).join('');
+const PARTNER_AREA_HTML = [...EHIME_MUNICIPALITIES, OTHER_EHIME].map((a) => `<label class="choice"><input type="checkbox" name="p_area" value="${a}"><span>${a}</span></label>`).join('\n            ');
+
 /* ---------- 2つのサービス（表側の文言・色・導線はここで分ける） ---------- */
 const SITES = {
   repair: {
     dir: 'repair', slug: 'repair', name: '愛媛修繕デスク', sub: 'EHIME SHUZEN DESK', subJa: false,
     theme: 'theme-repair', siteType: 'repair', businessLine: 'repair_desk', themeColor: '#17283f', og: 'og-repair.png', icon: 'favicon-repair.svg',
-    areaOptions: ['松山市', '今治市', '新居浜市', '西条市', '四国中央市', '上島町', '伊予市', '東温市', '久万高原町', '松前町', '砥部町', '宇和島市', '八幡浜市', '大洲市', '西予市', '内子町', '伊方町', '松野町', '鬼北町', '愛南町', 'その他・未定'].map((a) => `<option>${a}</option>`).join(''),
-    footerArea: '<span class="nw">愛媛県全域</span>のご相談を受付（手配状況を確認のうえ回答）',
+    areaOptions: AREA_OPTIONS_HTML,
+    footerArea: AREA_STATEMENT,
     cta: '具体的な案件を相談する', sticky: '具体的な案件を相談する', stickyShort: '案件を相談する',
-    ctaSub: '法人・事業者様専用 ｜ いつもの施工会社との併用OK ｜ 愛媛県全域のご相談を受付',
+    ctaSub: '法人・事業者様専用 ｜ いつもの施工会社との併用OK ｜ 愛媛県全域から受付（対応は案件ごとに判断）',
     ctaline: { concept: '普段の工事はそのままで。手が回らない案件だけ、ご相談ください。', services: '写真と物件情報から、対応可否を確認します。', flow: '写真と物件情報だけで、ご相談いただけます。' },
     nav: [{ href: 'kanri/', label: '管理会社様' }, { href: 'kaitori/', label: '買取再販事業者様' }, { href: 'shop/', label: '店舗・施設運営者様' }, { href: '#flow', label: 'ご相談の流れ' }],
     footerText: '愛媛県の法人・事業者様向け<br>建物修繕の相談窓口',
@@ -51,12 +64,14 @@ const SITES = {
     dir: 'sale', slug: 'sale-support', name: '売却前おまかせデスク', sub: '不動産会社向け 売却前の現地対応窓口', subJa: true,
     theme: 'theme-sale', siteType: 'sale_support', businessLine: 'sale_support', themeColor: '#1e3d38', og: 'og-sale.png',
     cta: '具体的な案件を相談する', sticky: '具体的な案件を相談する', stickyShort: '案件を相談する',
-    ctaSub: '不動産会社様向け ｜ 1案件から ｜ 既存業者との併用OK',
-    ctaline: { keep: 'いつもの業者はそのままで。まず1物件、見積をご相談ください。', services: '物件の所在地・写真・希望時期だけで、相談を始められます。', deliverables: '書類の形式は、ご依頼前のご相談でも確認いただけます。' },
+    ctaSub: '不動産会社様向け ｜ 既存業者との併用OK ｜ 愛媛県全域から受付（対応は案件ごとに判断）',
+    areaOptions: AREA_OPTIONS_HTML,
+    footerArea: AREA_STATEMENT,
+    ctaline: { keep: 'いつもの業者はそのままで。手が回らない案件だけ、ご相談ください。', services: '物件の所在地・写真・希望時期から、対応できるかを確認します。', deliverables: '書類の形式は、ご依頼前のご相談でも確認いただけます。' },
     nav: [{ href: '#services', label: '担当範囲' }, { href: '#flow', label: 'ご相談後の流れ' }, { href: '#deliverables', label: 'お渡しする書類' }, { href: '#faq', label: 'よくある質問' }],
     footerText: '不動産会社様向け<br>売却前の現地対応・物件整備窓口',
     // ヒーロー直下の取引方針（site.config.json の salePolicies で true のものだけ表示）
-    policies: [['oneJob', '1案件から'], ['freeConsultation', '相談無料'], ['competitiveQuotesWelcome', '相見積歓迎'], ['existingVendorsOk', '既存業者との併用OK'], ['noRetainer', '顧問契約不要']],
+    policies: [['competitiveQuotesWelcome', '相見積歓迎'], ['existingVendorsOk', '既存業者との併用OK'], ['noRetainer', '顧問契約不要']],
     step1: '物件と作業', step2: '写真・物件情報', partnerWord: '協力事業者', workWord: '作業',
     cta2: '写真で対応可否を確認',
     photoHint: '全体が分かる写真と、気になる箇所の写真があると整理しやすくなります。',
@@ -64,22 +79,22 @@ const SITES = {
   },
   // 分岐ページと共通ページ（協力事業者の募集・個人情報・写真クレジット）
   hub: {
-    dir: null, slug: '', name: '愛媛修繕デスク・売却前おまかせデスク', sub: '松山周辺の事業者様向け 相談窓口', subJa: true,
+    dir: null, slug: '', name: '愛媛修繕デスク・売却前おまかせデスク', sub: '愛媛県の法人・事業者様向け 相談窓口', subJa: true,
     theme: 'theme-hub', siteType: 'hub', businessLine: '', themeColor: '#1e3d38', og: 'og.png',
     nav: [{ href: 'repair/', label: '愛媛修繕デスク', root: true }, { href: 'sale-support/', label: '売却前おまかせデスク', root: true }],
     footerText: '愛媛県の法人・事業者様、不動産会社様向けの相談窓口',
-    footerArea: '<span class="nw">愛媛県</span>（案件によりご相談）',
+    footerArea: AREA_STATEMENT,
   },
 };
 
 const pages = [
-  { site: 'hub', slug: '', file: 'pages/hub.html', title: '愛媛の不動産・建物事業者向け 2つの相談窓口｜愛媛修繕デスク・売却前おまかせデスク', description: '建物修繕の相談窓口「愛媛修繕デスク」と、不動産会社向けの売却前の手配窓口「売却前おまかせデスク」のご案内です。' },
-  { site: 'repair', slug: 'repair', home: true, file: 'sites/repair/pages/index.html', label: '愛媛修繕デスク トップ', title: '愛媛修繕デスク｜愛媛県の法人向け 建物修繕の相談窓口', description: '愛媛県内の管理会社様、買取再販事業者様、店舗・施設運営者様向けの建物修繕の相談窓口。いつもの施工会社が手いっぱいの時に、写真と物件情報から修繕のご相談を受け付けます。' },
-  { site: 'repair', slug: 'repair/kanri', file: 'sites/repair/pages/kanri.html', label: '愛媛修繕デスク 管理会社様', title: '管理会社様へ｜原状回復の相談窓口（愛媛県）｜愛媛修繕デスク', description: '退去後の原状回復など、賃貸管理の修繕手配を写真を添えてご相談いただける、もう一つの修繕窓口（対応可否は確認のうえ回答）。いつもの施工会社との取引はそのままにご利用いただけます。' },
-  { site: 'repair', slug: 'repair/kaitori', file: 'sites/repair/pages/kaitori.html', label: '愛媛修繕デスク 買取再販事業者様', title: '買取再販事業者様へ｜仕入れ後の内装補修・販売前の手直し（愛媛県）｜愛媛修繕デスク', description: '仕入れ後の内装補修や販売前の手直しなど、買取再販物件の修繕を写真を添えてご相談いただける窓口。見積の方法は施工パートナーが判断し、ご説明します。' },
-  { site: 'repair', slug: 'repair/shop', file: 'sites/repair/pages/shop.html', label: '愛媛修繕デスク 店舗・施設運営者様', title: '店舗・施設運営者様へ｜店舗・事務所の補修・原状回復（愛媛県）｜愛媛修繕デスク', description: '店舗・事務所・施設の床や壁の補修、退店時の原状回復など。営業への影響を確認しながら、作業日時を含めてご相談いただけます。' },
-  { site: 'sale', slug: 'sale-support', home: true, file: 'sites/sale/pages/index.html', label: '売却前おまかせデスク トップ', title: '不動産会社向け｜売却前の現地対応・物件整備窓口｜売却前おまかせデスク（松山）', description: '松山周辺の不動産会社様向け、売却前の現地対応・物件整備の外部窓口。現地確認・必要作業の整理・見積・協力事業者の手配・完了確認・写真報告までを当デスクが窓口となって進めます。1案件から、いつもの業者はそのままでご相談いただけます。' },
-  { site: 'hub', slug: 'partner', file: 'pages/partner.html', label: '協力事業者の募集', title: '協力事業者の募集｜愛媛修繕デスク・売却前おまかせデスク', description: '松山市・近郊で、建物の修繕や、売却前の残置物整理・清掃・草刈りなどに対応いただける事業者様を募集しています。許可や資格が必要な業務は、該当する許可・資格をお持ちの方にのみご依頼します。' },
+  { site: 'hub', slug: '', file: 'pages/hub.html', title: '愛媛の不動産・建物事業者向け 2つの相談窓口｜愛媛修繕デスク・売却前おまかせデスク', description: '愛媛県全域の法人・事業者様向けの、建物修繕の相談窓口「愛媛修繕デスク」と、不動産会社向けの売却前の手配窓口「売却前おまかせデスク」のご案内です。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。' },
+  { site: 'repair', slug: 'repair', home: true, file: 'sites/repair/pages/index.html', label: '愛媛修繕デスク トップ', title: '愛媛修繕デスク｜愛媛県の法人向け 建物修繕の相談窓口', description: '愛媛県全域の法人・事業者様（管理会社様、買取再販事業者様、店舗・施設運営者様）から、建物修繕のご相談を受け付けます。いつもの施工会社が手いっぱいの時に、写真と物件情報からご相談いただけます。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。' },
+  { site: 'repair', slug: 'repair/kanri', file: 'sites/repair/pages/kanri.html', label: '愛媛修繕デスク 管理会社様', title: '管理会社様へ｜原状回復の相談窓口（愛媛県）｜愛媛修繕デスク', description: '退去後の原状回復など、賃貸管理の修繕手配を写真を添えてご相談いただける窓口。愛媛県全域の法人・事業者様からのご相談を受け付けます。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。' },
+  { site: 'repair', slug: 'repair/kaitori', file: 'sites/repair/pages/kaitori.html', label: '愛媛修繕デスク 買取再販事業者様', title: '買取再販事業者様へ｜仕入れ後の内装補修・販売前の手直し（愛媛県）｜愛媛修繕デスク', description: '仕入れ後の内装補修や販売前の手直しなど、買取再販物件の修繕を写真を添えてご相談いただける窓口。愛媛県全域の法人・事業者様からのご相談を受け付けます。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。' },
+  { site: 'repair', slug: 'repair/shop', file: 'sites/repair/pages/shop.html', label: '愛媛修繕デスク 店舗・施設運営者様', title: '店舗・施設運営者様へ｜店舗・事務所の補修・原状回復（愛媛県）｜愛媛修繕デスク', description: '店舗・事務所・施設の床や壁の補修、退店時の原状回復など。営業への影響を確認しながら、作業日時を含めてご相談いただけます。愛媛県全域の法人・事業者様からのご相談を受け付けます。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。' },
+  { site: 'sale', slug: 'sale-support', home: true, file: 'sites/sale/pages/index.html', label: '売却前おまかせデスク トップ', title: '不動産会社向け｜売却前の現地対応・物件整備窓口｜売却前おまかせデスク（愛媛県）', description: '愛媛県全域の不動産会社様（法人）から、売却前の現地対応・物件整備のご相談を受け付けます。現地確認・必要作業の整理・見積・協力事業者の手配・完了確認・写真報告までを当デスクが窓口となって進めます。いつもの業者はそのままでご相談いただけます。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。' },
+  { site: 'hub', slug: 'partner', file: 'pages/partner.html', label: '協力事業者の募集', title: '協力事業者の募集｜愛媛修繕デスク・売却前おまかせデスク', description: '愛媛県全域で、建物の修繕や、売却前の残置物整理・清掃・草刈りなどに対応いただける協力事業者様を募集しています。各社の対応エリアは、ご相談のうえ決めます。許可や資格が必要な業務は、該当する許可・資格をお持ちの方にのみご依頼します。' },
   { site: 'hub', slug: 'credits', file: 'pages/credits.html', label: '写真クレジット', title: '写真クレジット｜愛媛修繕デスク・売却前おまかせデスク', description: '愛媛修繕デスク・売却前おまかせデスクのサイトで使用している写真の出典とライセンス。' },
   { site: 'hub', slug: 'privacy', file: 'pages/privacy.html', label: '個人情報の取扱い', title: '個人情報の取扱い｜愛媛修繕デスク・売却前おまかせデスク', description: '愛媛修繕デスク・売却前おまかせデスクの相談フォーム等でお預かりする個人情報・写真の取扱いについて。' },
 ];
@@ -204,7 +219,7 @@ function footer(site, root, siteBase, page) {
     <div class="site-footer__brand">
       ${logo(site, siteBase || './')}
       <p>${site.footerText}</p>
-      <p class="site-footer__area">対応エリア：${site.footerArea || '<span class="nw">松山市</span>・<span class="nw">松前町</span>・<span class="nw">伊予市</span>・<span class="nw">東温市</span>・<span class="nw">砥部町</span>ほか近郊（案件によりご相談）'}</p>
+      <p class="site-footer__area">対応エリア：${site.footerArea || AREA_STATEMENT}</p>
       ${site.cta && !isPartner ? `<div class="site-footer__cta"><a class="btn btn--primary" href="${siteBase}#form" data-intent="quote" data-track="cta_click" data-track-pos="footer">${site.cta}</a><p>${subHtml(site.ctaSub)}</p></div>` : ''}
       ${operatorHtml()}
     </div>
@@ -258,7 +273,7 @@ function caseForm(site) {
     .replace('{{form_step3}}', existsSync(join(SRC, 'sites', site.dir, 'partials', 'form-step3.html')) ? partial(site, 'form-step3.html') : '')
     .replaceAll('{{photo_hint}}', site.photoHint)
     .replaceAll('{{services_msg}}', site.services)
-    .replace('{{area_options}}', site.areaOptions || `<option>松山市</option><option>松前町</option><option>伊予市</option><option>東温市</option><option>砥部町</option>${site.areaExtra || ''}<option>その他の近郊</option>`);
+    .replace('{{area_options}}', site.areaOptions || AREA_OPTIONS_HTML);
 }
 
 // GA4 は測定IDが設定されている場合のみ読み込む（IDを自動生成しない）
@@ -288,8 +303,8 @@ function jsonLd(page, site, canonical, html) {
     const areaRow = (html.match(/<section[^>]*id="area-map"[\s\S]*?<\/section>/) || [''])[0].match(/主な対応エリア<\/th><td><strong>([\s\S]*?)<\/strong>/);
     const areas = areaRow ? [...areaRow[1].matchAll(/<span class="nw">([^<]+)<\/span>/g)].map((m) => m[1]) : [];
     graph.push({
-      '@type': 'Service', '@id': home + '#service', name: site.name, serviceType: '建物修繕の相談窓口', url: home,
-      audience: { '@type': 'BusinessAudience' },
+      '@type': 'Service', '@id': home + '#service', name: site.name, serviceType: '建物修繕の相談窓口', description: AREA_STATEMENT, url: home,
+      audience: { '@type': 'BusinessAudience', name: '愛媛県の法人・事業者' },
       ...(areas.length ? { areaServed: areas.length === 1 && areas[0] === '愛媛県全域' ? { '@type': 'AdministrativeArea', name: '愛媛県' } : areas.map((n) => ({ '@type': n.endsWith('市') ? 'City' : 'AdministrativeArea', name: n })) } : {}),
       ...(provider ? { provider } : {}),
     });
@@ -319,6 +334,11 @@ function layout(page, body) {
     .replace(/\{\{photo:([^}]+)\}\}/g, (_, spec) => photo(root, spec))
     .replace(/\{\{img:([^}]+)\}\}/g, (_, spec) => img(root, spec))
     .replace('{{credits}}', () => creditsHtml(root))
+    .replaceAll('{{area_statement}}', AREA_STATEMENT)
+    .replaceAll('{{area_lead}}', AREA_LEAD)
+    .replaceAll('{{area_note}}', AREA_NOTE)
+    .replaceAll('{{individual_note}}', INDIVIDUAL_NOTE)
+    .replaceAll('{{partner_area_choices}}', PARTNER_AREA_HTML)
     .replaceAll('{{base}}', root)
     .replaceAll('{{site}}', siteBase || './')
     .replaceAll('{{cta_label}}', site.cta || '')

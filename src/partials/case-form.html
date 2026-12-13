@@ -19,6 +19,18 @@
               <label class="choice"><input type="radio" name="intent" value="対応可否の確認" data-intent="feasibility"><span>まず対応できるか確認したい</span></label>
             </div>
           </div>
+<div class="field field--stack" data-field="お客様の種別">
+<span class="field__label" id="ctype-label"><span class="req">必須</span>お客様の種別</span>
+<div>
+<div class="choices" role="radiogroup" aria-labelledby="ctype-label" aria-describedby="ctype-note お客様の種別-err">
+<label class="choice"><input type="radio" name="お客様の種別" value="法人" required><span>法人・事業者</span></label>
+<label class="choice"><input type="radio" name="お客様の種別" value="法人経由の個人物件"><span>管理会社・仲介会社などを通じた個人物件のご相談</span></label>
+<label class="choice"><input type="radio" name="お客様の種別" value="個人"><span>個人（直接のご相談）</span></label>
+</div>
+<p class="field__hint" id="ctype-note" role="status" hidden>個人の方からの直接のご相談はお受けしていません。管理会社・仲介会社など、法人を通じてご相談ください。{{individual_note}}このまま送信することもできますが、対象外としてお取り扱いします。</p>
+<p class="field__err" id="お客様の種別-err" aria-live="polite"></p>
+</div>
+</div>
 {{form_step1}}          <div class="cstep__nav">
             <button type="button" class="btn btn--primary btn--block" data-next="2">次へ（{{step2_label}}）</button>
           </div>
@@ -41,10 +53,11 @@
           <div class="field field--stack" data-field="area">
             <label class="field__label" for="area"><span class="req">必須</span>物件エリア</label>
             <div>
-              <select class="select" id="area" name="area" required aria-describedby="area-err">
+              <select class="select" id="area" name="area" required aria-describedby="area-hint area-err">
                 <option value="">選択してください</option>
                 {{area_options}}
               </select>
+              <p class="field__hint" id="area-hint">愛媛県内の市町村を選んでください。一覧にない場合は「その他（愛媛県内）」を選び、住所欄にご記入ください。{{area_note}}</p>
               <p class="field__err" id="area-err" aria-live="polite"></p>
             </div>
           </div>
@@ -80,6 +93,7 @@
           </div>
 {{form_step3}}          <div class="hp" aria-hidden="true"><label for="website">ウェブサイト（入力しないでください）</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
           <p class="form-privacy">送信いただいた内容と写真は、ご相談への対応と、対応できる事業者への確認のために使用します。<a href="{{base}}privacy/" target="_blank" rel="noopener">個人情報の取扱い（別タブで開きます）</a></p>
+          <p class="form-privacy">法人・事業者様専用のフォームです。個人が関わる案件は、管理会社・仲介会社など法人を通じたご相談に限ります。</p>
           <div class="cstep__nav">
             <button type="button" class="btn btn--back" data-prev="2">戻る</button>
             <button type="submit" class="btn btn--primary">この内容で相談を送る</button>

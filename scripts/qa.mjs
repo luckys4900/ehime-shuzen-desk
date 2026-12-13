@@ -1,7 +1,7 @@
 // ブラウザ QA：全ルート × ブレークポイントで横スクロール・コンソールエラー・リンク・フォーム等を検証し、スクリーンショットを保存
 // 使い方: node scripts/qa.mjs [baseURL]   （省略時はローカルサーバーを起動）
 import { chromium } from 'playwright';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { serve } from './serve.mjs';
 import { routeFonts } from './pw.mjs';
 
@@ -45,6 +45,66 @@ for (const [s, want] of [
   ['施工前の写真と工事内容の内訳をお渡しします', true], ['内訳のご案内の方法は調整します', true], ['写真をお渡しします', true],
   ['施工パートナーと確認のうえ、施工前の写真と工事内容の内訳をお渡しします', false], ['内訳つきの見積は、施工パートナーが確認のうえ提出します', false], ['屋根の補修は対応可否を確認のうえご案内します', false], ['まずはご相談ください', false]
 ]) if (unhedgedClaims(s).length > 0 !== want) { fail(`unhedgedClaims self-test: ${s} → ${!want}`); }
+
+
+/* ---------- 営業条件・受付エリアの文言検査（2026-12-13 オーナー決定） ----------
+   dist/ の全 HTML・JS・XML（本文・meta・OGP・JSON-LD・属性を含む生のテキスト）を対象にする。
+   1) 未確認の営業条件（無料・小修繕・1案件から）と、松山周辺に限る受付エリアの言い方は、どこにも出してはならない。
+   2) 全ページが、愛媛県全域の法人・事業者様からの相談受付の文言を、同じ言い回しで載せていること（フッターで全ページに載る）。
+   許可リスト（例外）は理由を必ず書く。理由なしの例外は追加しない。 */
+const DIST_DIR = new URL('../dist/', import.meta.url).pathname;
+const walk = (d) => readdirSync(d).flatMap((f) => { const q = d + f; return statSync(q).isDirectory() ? walk(q + '/') : [q]; });
+const BANNED = [
+  ['無料', /無料/],
+  ['小修繕', /小修繕/],
+  ['1案件から', /[1１一]案件から|[1１]件から|[1１]物件から/],
+  ['松山周辺（受付エリアの限定）', /松山周辺|松山市[・、]?近郊|松山・近郊|松山市近郊|松山市を中心|ほか近郊|松山市・松前町・伊予市・東温市・砥部町/],
+];
+// 受付エリアの正本。build.mjs の AREA_STATEMENT と同じ文言でなければならない（ここは build.mjs を読み込まず、別に持つ）
+const AREA_STATEMENT = '愛媛県全域の法人・事業者様からのご相談を受け付けます。対応できるかは、所在地・工事内容・時期を伺ったうえでお返事します。';
+// 許可リスト：パス → 理由
+const AREA_ALLOW = {
+  'contact/index.html': '旧URLからの転送ページ（noindex）。本文を持たず、表示せずに /repair/ へ即時転送する',
+  'kanri/index.html': '旧URLからの転送ページ（noindex）。本文を持たず、表示せずに /repair/kanri/ へ即時転送する',
+  'kaitori/index.html': '旧URLからの転送ページ（noindex）。本文を持たず、表示せずに /repair/kaitori/ へ即時転送する',
+  'shop/index.html': '旧URLからの転送ページ（noindex）。本文を持たず、表示せずに /repair/shop/ へ即時転送する',
+};
+// meta description に「愛媛県全域」が必要なページ（補助ページ credits・privacy・404 は、サービスの案内ではないため対象外）
+const AREA_META_PAGES = ['index.html', 'repair/index.html', 'repair/kanri/index.html', 'repair/kaitori/index.html', 'repair/shop/index.html', 'sale-support/index.html', 'partner/index.html'];
+const flat = (h) => h.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, '');
+const SELF = [['無料', '相談無料', true], ['小修繕', '小修繕の手配', true], ['1案件から', '1案件から', true], ['松山周辺（受付エリアの限定）', '松山周辺の事業者様向け', true], ['松山周辺（受付エリアの限定）', '松山市・近郊で募集', true], ['松山周辺（受付エリアの限定）', '松山市・伊予市・東温市（愛媛県全域のうち）', false], ['無料', '愛媛県全域の法人・事業者様', false]];
+for (const [name, sample, want] of SELF) if (BANNED.find(([n]) => n === name)[1].test(sample) !== want) fail(`banned-term self-test: ${name} / ${sample}`);
+{
+  const files = walk(DIST_DIR).filter((f) => /\.(html|js|xml)$/.test(f));
+  const bannedHits = {};
+  let areaOk = 0, areaAllowed = 0, metaOk = 0;
+  for (const f of files) {
+    const rel = f.slice(DIST_DIR.length);
+    const raw = readFileSync(f, 'utf8');
+    for (const [name, re] of BANNED) { const m = raw.match(re); if (m) { (bannedHits[name] ||= []).push(`${rel} 「${m[0]}」`); } }
+    if (!rel.endsWith('.html')) continue;
+    if (AREA_ALLOW[rel]) { areaAllowed++; continue; }
+    const foot = (raw.match(/<footer[\s\S]*?<\/footer>/) || [''])[0];
+    if (!flat(foot).includes(AREA_STATEMENT)) fail(`${rel}: フッターに受付エリアの正本文言がありません`); else areaOk++;
+    const desc = (raw.match(/<meta name="description" content="([^"]*)"/) || [])[1] || '';
+    if (AREA_META_PAGES.includes(rel)) {
+      if (!desc.includes('愛媛県全域')) fail(`${rel}: meta description に「愛媛県全域」がありません`); else metaOk++;
+      if (!(raw.match(/<meta property="og:description" content="([^"]*)"/) || [])[1]?.includes('愛媛県全域')) fail(`${rel}: og:description に「愛媛県全域」がありません`);
+    }
+    // 受付エリアを「どこでも対応できる」と読める言い方は不可（案件ごとの判断であることが前提）
+    if (/(愛媛県全域|県内全域|県内どこ)[^。]{0,12}(対応可能|対応いたします|対応します|お伺いします|伺います)/.test(flat(raw))) fail(`${rel}: 愛媛県全域で対応できると読める言い方があります`);
+  }
+  for (const [name, hits] of Object.entries(bannedHits)) fail(`禁止表現「${name}」が dist/ に残っています: ${hits.slice(0, 6).join(' / ')}${hits.length > 6 ? ` ほか${hits.length - 6}件` : ''}`);
+  // 構造化データ：対応エリアは「愛媛県」（県全体）で、市町の限定や無料などの語を含まないこと
+  const ld = [...readFileSync(DIST_DIR + 'repair/index.html', 'utf8').matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const svc = ld.flatMap((g) => g['@graph'] || []).find((n) => n['@type'] === 'Service');
+  if (!svc) fail('JSON-LD: Service がありません');
+  else {
+    if (!svc.areaServed || svc.areaServed.name !== '愛媛県') fail('JSON-LD: areaServed が「愛媛県」（県全体）ではありません: ' + JSON.stringify(svc.areaServed));
+    if (!String(svc.description || '').includes(AREA_STATEMENT)) fail('JSON-LD: Service.description に受付エリアの正本文言がありません');
+  }
+  ok(`copy gate: ${files.length} files scanned, banned terms 0 hits (${BANNED.map(([n]) => n).join(' / ')}); area statement on ${areaOk} pages (+${areaAllowed} allowlisted redirects), area meta on ${metaOk} pages, JSON-LD areaServed checked`);
+}
 
 const browser = await chromium.launch();
 const linkSet = new Set();
@@ -212,10 +272,10 @@ for (const [from, to] of [['kanri/', 'repair/kanri/'], ['kaitori/', 'repair/kait
 // ---- 文言：2サイトそれぞれのヒーローと立ち位置、根拠のない表現・架空情報がないこと ----
 const COPY = {
   repair: { url: REPAIR, h1: 'いまの施工会社はそのままで。', cta: '具体的な案件を相談する', minCtas: 5,
-    must: ['愛媛県の法人・事業者様向け', '建物修繕の相談窓口', '修繕案件を相談する', 'ご相談の流れ', 'もう一つの修繕相談窓口', '普段の工事は、いつもの施工会社へ。', '手が回らない時だけ、愛媛修繕デスクへ。', '御社のお取引先への営業', '必要な許可・資格を有する', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', '管理会社様', '買取再販事業者様', '店舗・施設運営者様'],
+    must: ['愛媛県の法人・事業者様向け', '建物修繕の相談窓口', '修繕案件を相談する', 'ご相談の流れ', 'もう一つの修繕相談窓口', '普段の工事は、いつもの施工会社へ。', '手が回らない時だけ、愛媛修繕デスクへ。', '御社のお取引先への営業', '必要な許可・資格を有する', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', '管理会社様', '買取再販事業者様', '店舗・施設運営者様', AREA_STATEMENT],
     mustNot: ['残置物', '草刈り', '第二施工店', '施工窓口', 'ハウスクリーニング', '水栓', '換気扇', '小修繕も', '1件から', '写真で見積', '繁忙期も'] },
   sale: { url: SALE, h1: '売却前の現地対応を、外注でご相談いただけます。', cta: '具体的な案件を相談する', minCtas: 6,
-    must: ['不動産会社向け｜売却前の現地対応・物件整備窓口', '具体的な案件を相談する', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', '1案件から', '既存業者との併用OK', '物件の所在地・写真・希望時期', '現地確認・状況整理', '完了確認', '写真報告', '書式サンプル｜実案件ではありません', 'いつもの業者は、そのままで大丈夫です。', '第二の手配先', '既存業者の置き換えではありません', 'ご相談例', '必要な許可を有する事業者'],
+    must: ['不動産会社向け｜売却前の現地対応・物件整備窓口', '具体的な案件を相談する', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', AREA_STATEMENT, '既存業者との併用OK', '物件の所在地・写真・希望時期', '現地確認・状況整理', '完了確認', '写真報告', '書式サンプル｜実案件ではありません', 'いつもの業者は、そのままで大丈夫です。', '第二の手配先', '既存業者の置き換えではありません', 'ご相談例', '必要な許可を有する事業者'],
     mustNot: ['第二施工店'] },
 };
 for (const [key, c] of Object.entries(COPY)) {
@@ -234,6 +294,17 @@ for (const [key, c] of Object.entries(COPY)) {
   const ctas = await page.locator('main a[href$="#form"], .site-footer__cta a[href$="#form"]').count();
   if (ctas < c.minCtas) fail(`${key}: CTA count to #form ${ctas}`); else ok(`${key}: CTAs to the form: ${ctas}`);
   if (await page.locator('a[href^="tel:"]').count()) fail(`${key}: phone link shown without a configured number`); else ok(`${key}: no phone CTA while phone is not configured`);
+}
+// 受付エリア：フォームの市町村の選択肢は愛媛県の全20市町＋「その他（愛媛県内）」。協力事業者の対応エリアも同じ
+{
+  const MUNIS = ['松山市', '今治市', '新居浜市', '西条市', '四国中央市', '上島町', '伊予市', '東温市', '久万高原町', '松前町', '砥部町', '宇和島市', '八幡浜市', '大洲市', '西予市', '内子町', '伊方町', '松野町', '鬼北町', '愛南町', 'その他（愛媛県内）'];
+  for (const [label, url, sel] of [['repair', REPAIR, '#area option:not([value=""])'], ['sale', SALE, '#area option:not([value=""])'], ['partner', BASE + 'partner/', 'input[name="p_area"]']]) {
+    await page.goto(url, { waitUntil: 'networkidle' });
+    const vals = await page.$$eval(sel, (els) => els.map((e) => e.value || e.textContent));
+    const missing = MUNIS.filter((m) => !vals.includes(m));
+    const extra = vals.filter((v) => !MUNIS.includes(v));
+    if (missing.length || extra.length) fail(`${label}: area choices missing ${missing} / unexpected ${extra}`); else ok(`${label}: area choices cover all 20 Ehime municipalities + その他（愛媛県内）`);
+  }
 }
 // 未確認の約束が、愛媛修繕デスクの全ページ（トップ・分岐3ページ）に残っていないこと
 for (const sub of ['', 'kanri/', 'kaitori/', 'shop/']) {
@@ -264,6 +335,19 @@ if (!(await page.isVisible('[data-step="1"]')) || !(await page.textContent('#ser
 await page.locator('label.choice:has(input[value="残置物・片付け"])').click();
 await page.locator('label.choice:has(input[value="草刈り・外回り"])').click();
 if (await page.textContent('#services-err')) fail('service error not cleared');
+// お客様の種別：必須（未選択のままでは進めない）。個人（直接）を選ぶと注記が出る（送信は止めない）。法人を選ぶと注記は消える
+await page.click('[data-next="2"]');
+if (!(await page.isVisible('[data-step="1"]')) || !(await page.textContent('[id="お客様の種別-err"]'))) fail('お客様の種別 is not required on step 1'); else ok('step 1 requires お客様の種別');
+{
+  const vals = await page.$$eval('input[name="お客様の種別"]', (els) => els.map((e) => e.value));
+  if (vals.join() !== '法人,法人経由の個人物件,個人') fail('お客様の種別 values: ' + vals.join()); else ok('お客様の種別 options: 法人 / 法人経由の個人物件 / 個人');
+  if (await page.isVisible('#ctype-note')) fail('individual note visible before choosing 個人');
+  await page.locator('label.choice:has(input[name="お客様の種別"][value="個人"])').click();
+  const noteTxt = (await page.isVisible('#ctype-note')) ? await page.textContent('#ctype-note') : '';
+  if (!/直接のご相談はお受けしていません/.test(noteTxt) || !/法人を通じて/.test(noteTxt)) fail('individual note not shown for 個人: ' + noteTxt); else ok('choosing 個人 shows the "not accepted directly / go through a company" note');
+  await page.locator('label.choice:has(input[name="お客様の種別"][value="法人"])').click();
+  if (await page.isVisible('#ctype-note')) fail('individual note still visible for 法人'); else ok('note hidden again for 法人');
+}
 await page.click('[data-next="2"]');
 if (!(await page.isVisible('[data-step="2"]'))) fail('did not move to step 2'); else ok('moves to step 2 on the same page');
 const realJpg = (await import('node:fs')).readFileSync(new URL('../src/assets/photos/akiya_kitchen-l.jpg', import.meta.url));
@@ -313,6 +397,8 @@ for (const ev of ['hero_cta_click', 'form_start', 'service_select', 'photo_uploa
 
 // ---- 本番接続（送信先を差し替え）：保存先へ届く内容・案件番号・失敗時の扱い ----
 // site: 'sale'（売却前おまかせデスク）または 'repair'（愛媛修繕デスク）。どちらも同じフォームのエンジンと送信先を使う
+// 「お客様の種別」（必須）。送信テストでは、売却前＝法人、愛媛修繕＝法人経由の個人物件を選ぶ。QA_CTYPE_OVERRIDE で上書きできる
+let QA_CTYPE_OVERRIDE = null;
 async function caseSend(handler, site = 'sale', e2e = false) {
   const p2 = await ctx.newPage();
   await p2.addInitScript((u) => { window.EHIME_FORM_ENDPOINT = u; try { localStorage.clear(); } catch (e) {} }, BASE + '__qa_endpoint');
@@ -324,9 +410,10 @@ async function caseSend(handler, site = 'sale', e2e = false) {
   if (site === 'sale') {
     await p2.goto(SALE + '?utm_source=qa&utm_campaign=sales-test' + (e2e !== false ? '&e2e=' + (e2e === true ? '1' : e2e) : ''), { waitUntil: 'networkidle' });
     await p2.click('.hero a[data-track="hero_cta_click"]');
+    await p2.locator(`label.choice:has(input[name="お客様の種別"][value="${QA_CTYPE_OVERRIDE || '法人'}"])`).click();
     await p2.locator('label.choice:has(input[name="status"][value="媒介中"])').click();
     await p2.locator('label.choice:has(input[value="空室清掃"])').click();
-    await p2.locator('label.choice:has(input[value="小修繕"])').click();
+    await p2.locator('label.choice:has(input[value="草刈り・外回り"])').click();
     await p2.locator('label.choice:has(input[name="timing"][value="急ぎ"])').click();
     await p2.fill('#note', '内覧前に清掃したい');
   } else {
@@ -335,6 +422,7 @@ async function caseSend(handler, site = 'sale', e2e = false) {
     await p2.waitForLoadState('networkidle');
     await p2.click('.hero a[data-track="hero_cta_click"]');
     await p2.click('.hero a[data-intent="feasibility"]');
+    await p2.locator(`label.choice:has(input[name="お客様の種別"][value="${QA_CTYPE_OVERRIDE || '法人経由の個人物件'}"])`).click();
     await p2.locator('label.choice:has(input[value="建具・設備まわり"])').click();
     await p2.locator('label.choice:has(input[name="reason"][value="繁忙で手が回らない"])').click();
     await p2.locator('label.choice:has(input[name="urgency"][value="早めに対応したい"])').click();
@@ -360,10 +448,24 @@ async function caseSend(handler, site = 'sale', e2e = false) {
 const live = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'MAT-20261005-007' }) }));
 if (live.bodies.length !== 1) fail('live send count ' + live.bodies.length); else ok('one request per submit (double submit guarded)');
 {
+  let j0 = {}; try { j0 = JSON.parse(live.bodies[0] || '{}'); } catch (e) { /* 下で失敗 */ }
+  if (j0['お客様の種別'] !== '法人') fail('sale payload お客様の種別: ' + j0['お客様の種別']); else ok('sale payload carries お客様の種別=法人');
+  QA_CTYPE_OVERRIDE = '個人';
+  const ind = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'MAT-20261005-008' }) }), 'sale');
+  const jr = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'MAT-20261005-009' }) }), 'repair');
+  QA_CTYPE_OVERRIDE = null;
+  const ji = JSON.parse(ind.bodies[0] || '{}');
+  if (ji['お客様の種別'] !== '個人' || !ind.out.done) fail('個人（直接）の送信が止まった、または種別が送られていない: ' + ji['お客様の種別'] + ' done=' + ind.out.done); else ok('個人（直接）でも送信でき、お客様の種別=個人 が送られる（台帳側で対象外）');
+  const jj = JSON.parse(jr.bodies[0] || '{}');
+  if (jj['お客様の種別'] !== '個人') fail('repair payload お客様の種別: ' + jj['お客様の種別']); else ok('repair payload carries お客様の種別');
+  const viaCorp = await caseSend((route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, caseId: 'MAT-20261005-010' }) }), 'repair');
+  if (JSON.parse(viaCorp.bodies[0] || '{}')['お客様の種別'] !== '法人経由の個人物件') fail('repair payload default 法人経由の個人物件'); else ok('repair payload carries お客様の種別=法人経由の個人物件');
+}
+{
   let j = {};
   try { j = JSON.parse(live.bodies[0] || '{}'); } catch (e) { fail('payload is not JSON'); }
   const okPayload = j.formType === 'case' && j.business_line === 'sale_support' && j.intent === '見積の相談' && j.site_type === 'sale_support' && /utm_source=qa&utm_campaign=sales-test/.test(j.entry) && j.company === '伊予不動産' && j.name === '佐藤' && j.tel === '0899123456' && j.area === '伊予市' && j.address === '伊予市米湊' && j.status === '媒介中' && j.timing === '急ぎ' && j.note === '内覧前に清掃したい'
-    && Array.isArray(j.services) && j.services.join() === '空室清掃,小修繕' && Array.isArray(j.photos) && j.photos.length === 2 && /^data:image\/jpeg;base64,/.test(j.photos[0].dataUrl) && !('website' in j);
+    && Array.isArray(j.services) && j.services.join() === '空室清掃,草刈り・外回り' && Array.isArray(j.photos) && j.photos.length === 2 && /^data:image\/jpeg;base64,/.test(j.photos[0].dataUrl) && !('website' in j);
   if (!okPayload) fail('payload content: ' + JSON.stringify({ ...j, photos: (j.photos || []).length })); else ok('sale payload: business_line=sale_support, entry (utm), all fields, services array, 2 compressed photos, normalized phone');
   const kb = Math.round((j.photos?.[0]?.dataUrl.length || 0) / 1024);
   if (kb > 900) fail('photo not compressed: ' + kb + 'KB'); else ok(`photo compressed before sending (~${kb}KB base64)`);
@@ -405,7 +507,7 @@ if (!/通信に失敗/.test(lnet.out.err)) fail('network failure message: ' + ln
   const rs = await caseSend(toBackend, 'sale');
   const rr = await caseSend(toBackend, 'repair');
   const [sr, rrow] = be.rows['案件'];
-  const okSale = sr && be.col(sr, 'サービス') === '売却前おまかせデスク' && be.col(sr, 'サービス区分') === 'sale_support' && be.col(sr, '会社名') === '伊予不動産' && be.col(sr, '売却工程') === '媒介中' && be.col(sr, '相談内容') === '空室清掃、小修繕' && be.col(sr, '写真枚数') === 2 && /utm_source=qa/.test(be.col(sr, '流入元'));
+  const okSale = sr && be.col(sr, 'サービス') === '売却前おまかせデスク' && be.col(sr, 'サービス区分') === 'sale_support' && be.col(sr, '会社名') === '伊予不動産' && be.col(sr, '売却工程') === '媒介中' && be.col(sr, '相談内容') === '空室清掃、草刈り・外回り' && be.col(sr, '写真枚数') === 2 && /utm_source=qa/.test(be.col(sr, '流入元'));
   const okRepair = rrow && be.col(rrow, 'サービス') === '愛媛修繕デスク' && be.col(rrow, 'サービス区分') === 'repair_desk' && be.col(rrow, '会社名') === '伊予管理' && be.col(rrow, '業種') === '管理会社' && be.col(rrow, '普段の施工会社で対応できない理由') === '繁忙で手が回らない' && be.col(rrow, '相談内容') === '建具・設備まわり' && be.col(rrow, '相談の種類') === '対応可否の確認' && be.col(rrow, '入口コピー') === 'second' && /offer=second/.test(be.col(rrow, '流入元'));
   if (!okSale || !okRepair || be.rows['案件'].length !== 2) fail('backend sheet rows: ' + JSON.stringify(be.rows['案件'].map((r) => r.slice(0, 20)))); else ok('contract: both sites land in the same sheet, told apart by サービス (sale_support / repair_desk); seg preset and utm entry saved');
   if (be.files.length !== 4 || !be.files.every((f) => f.type === 'image/jpeg')) fail('backend drive files: ' + JSON.stringify(be.files.map((f) => [f.folder, f.type]))); else ok('contract: photos from both sites saved per case folder in Drive');

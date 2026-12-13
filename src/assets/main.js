@@ -609,6 +609,12 @@
     }
     function clearDraft() { var st = storage(); if (st) try { st.removeItem(DRAFT_KEY); } catch (e) { /* noop */ } }
     if (restoreDraft()) document.getElementById('draft-note').hidden = false;
+    // 「お客様の種別」が個人（直接）のときだけ、法人経由での相談をお願いする注記を出す（送信は止めない。台帳側で対象外として扱う）
+    var ctypeNote = document.getElementById('ctype-note');
+    function syncCtype() { if (ctypeNote) ctypeNote.hidden = !form.querySelector('input[name="お客様の種別"][value="個人"]:checked'); }
+    form.addEventListener('change', syncCtype);
+    form.addEventListener('reset', function () { setTimeout(syncCtype, 0); });
+    syncCtype();
     // 別ページのCTAで選ばれた「ご相談の種類」を、未選択の場合に引き継ぐ
     try {
       var savedIntent = window.sessionStorage.getItem('osd-intent-v1');

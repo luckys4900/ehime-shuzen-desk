@@ -424,7 +424,8 @@ function pageUrl_(v) {
 /** 公開フォームからの、法人でない個人の直接の相談か。フォームの「業種／お客様の種別」が個人、または会社名が個人を示す語・担当者名と同じ個人名のとき。法人経由の個人所有物件・入居者宅は、法人が窓口なので対象（これには当たらない） */
 var CORP_MARK_RE_ = /株式会社|有限会社|合同会社|一般社団|一般財団|社団法人|財団法人|組合|協会|法人|\(株\)|㈱|㈲|工業|商事|不動産|管理|建設|建築|商店|事務所|センター|ホールディングス/;
 function isDirectIndividual_(d) {
-  var seg = nfkc_(str_(d.customer_type || d.segment, 50)).replace(/\s+/g, '');
+  var seg = nfkc_(str_(d['お客様の種別'] || d.customer_type || d.segment, 50)).replace(/\s+/g, '');
+  if (seg === '法人経由の個人物件' || seg === '法人') return false;     // フォームで法人・法人経由と明示されたときは、名前からの推測をしない
   if (/^(個人|個人のお客様|個人の方|個人（法人以外）|個人\(法人以外\)|一般のお客様|individual|personal)$/i.test(seg)) return true;
   var co = nfkc_(str_(d.company, 200)).replace(/\s+/g, ''), nm = nfkc_(str_(d.name, 100)).replace(/\s+/g, '');
   if (/^(個人|個人のお客様|個人名義|なし|無し|無|ー|-|―)$/.test(co)) return true;
@@ -468,7 +469,7 @@ function handleCase_(d, now) {
     '売却工程': str_(d.status, 30), '物件の状況': list_(d.features).join('、'), '緊急度': str_(d.urgency, 50), '普段の施工会社で対応できない理由': list_(d.reason).join('、'),
     '希望時期': str_(d.timing, 30), '相談内容': services, '補足説明': str_(d.note, 3000), '写真枚数': photos.count, '写真フォルダ': photos.url,
     '相談の種類': str_(d.intent, 30), '流入元': str_(d.entry, 500), '入口コピー': str_(d.offer, 30), '送信元ページ': pageUrl_(d.page), '対応状況': isTest || indiv ? '見送り・失注' : '案件受付', 'メモ': memo.join('／'),
-    '法人ID': '', '営業段階': isTest || indiv ? '失注' : '案件相談', '営業経路': route.text, '法人ID(候補・要確認)': candidate, '対象区分': indiv ? '対象外（個人直接）' : ''
+    '法人ID': '', '営業段階': isTest || indiv ? '失注' : '案件相談', '営業経路': route.text, '法人ID(候補・要確認)': candidate, '対象区分': indiv ? '対象外（個人直接）' : '', '個人物件': !indiv && nfkc_(str_(d['お客様の種別'], 50)).replace(/\s+/g, '') === '法人経由の個人物件' ? 'はい' : ''
   };
   // 列の位置ではなく見出しの名前で書く（列の挿入・並べ替えがあってもずれない）
   var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('案件');
