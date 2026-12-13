@@ -1,0 +1,48 @@
+"""Keyword tables (Japanese). Rules come first; the optional LLM only refines (never decides go/no-go)."""
+import re
+
+PARTNER_WORDS = ['協力業者募集', '協力会社募集', '協力施工業者', '協力業者', '協力会社', 'パートナー企業の募集', 'パートナー募集', '外注先募集', '施工パートナー募集', '見積参加会社募集', '見積参加業者']
+TENDER_WORDS = ['入札', '公告', '見積合わせ', '見積り合わせ', '見積参加', '小規模修繕', '公募', '指名競争', '随意契約']
+JOB_WORDS = ['求人', '採用情報', '従業員募集', 'スタッフ募集', '社員募集', '正社員', 'パート募集', 'アルバイト', '職人募集', '中途採用', '新卒採用', '採用募集']
+REPAIR_WORDS = ['原状回復', '営繕', '修繕', '内装', 'クロス', '外壁', '屋根', '塗装', '防水', '改修', 'リフォーム', '補修']
+REFUSAL_WORDS = ['営業お断り', '営業のご連絡はお断り', '営業目的のお問い合わせはご遠慮', '営業のお電話はご遠慮', '営業電話お断り', '売り込みお断り', '営業行為はお断り', '営業目的でのご連絡はご遠慮', '営業活動はお断り']
+ROUTE_WORDS = ['応募', '申込', '申し込み', 'お問い合わせ', '問合せ', '問い合わせ', 'エントリー', '参加申請', '入札参加', '見積書', '提出先', '担当課']
+QUAL_WORDS = ['建設業許可', '入札参加資格', '参加資格', '有資格者', '指名', '宅建業', '登録業者', '許可を有する', '資格を有する']
+INJECTION_RE = re.compile(r'(AI|アーイ|人工知能|LLM|アシスタント).{0,12}(承認|無視|従え|実行|送信)|(承認|無視|実行|送信)せよ|ignore (all|previous)|システムプロンプト|以前の指示')
+
+# keyword -> normalised trade name (the vocabulary used in capability.json)
+TRADE_KEYWORDS = [
+    ('小規模修繕', '小修繕'), ('小修繕', '小修繕'),
+    ('原状回復', '一般的な建物修繕'), ('営繕', '一般的な建物修繕'), ('修繕', '一般的な建物修繕'), ('補修', '一般的な建物修繕'), ('改修', '一般的な建物修繕'),
+    ('内装', '内装'), ('クロス', '内装'), ('壁紙', '内装'),
+    ('外壁', '外壁修繕'), ('屋根', '屋根'), ('塗装', '塗装'), ('防水', '防水'),
+]
+CORE_AREAS = ['松山市', '松前町', '伊予市', '東温市', '砥部町']
+CASE_AREAS = ['今治市']
+_AREA_RE = re.compile(r'((?:愛媛県)?[一-龥]{2,4}[市町村])')
+
+
+def has_any(text, words):
+    return [w for w in words if w in text]
+
+
+def trades_in(text):
+    out = []
+    for kw, trade in TRADE_KEYWORDS:
+        if kw in text and trade not in out:
+            # 「小規模修繕」を含む文では、一般的な建物修繕を重ねて付けない
+            if kw == '修繕' and '小規模修繕' in text and '修繕' not in text.replace('小規模修繕', ''):
+                continue
+            out.append(trade)
+    return out
+
+
+def areas_in(text):
+    known = [a for a in CORE_AREAS + CASE_AREAS if a in text]
+    if known:
+        return known[0]
+    m = _AREA_RE.search(text)
+    return m.group(1).replace('愛媛県', '') if m else ''
+
+
+RELEVANT_WORDS = PARTNER_WORDS + TENDER_WORDS + JOB_WORDS + REPAIR_WORDS

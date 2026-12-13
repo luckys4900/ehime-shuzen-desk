@@ -1,0 +1,232 @@
+"""Shared helpers: data-dir paths, time, text normalisation, Japanese date parsing, CSV/JSONL I/O, file lock."""
+import contextlib
+import csv
+import datetime
+import hashlib
+import json
+import os
+import re
+import unicodedata
+
+try:  # POSIX
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
+
+JST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+class ConfigError(Exception):
+    pass
+
+
+def data_dir(env=None):
+    d = (env or os.environ).get('LEAD_DATA_DIR', '')
+    if not d:
+        raise ConfigError('環境変数 LEAD_DATA_DIR が未設定です（リポジトリの外のフォルダを指定してください）')
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def today(env=None):
+    """Today's date in JST. LEAD_TODAY=YYYY-MM-DD overrides it (tests, replays)."""
+    v = (env or os.environ).get('LEAD_TODAY', '')
+    if v:
+        return datetime.date.fromisoformat(v)
+    return datetime.datetime.now(JST).date()
+
+
+def now_iso():
+    return datetime.datetime.now(JST).isoformat(timespec='seconds')
+
+
+def sub(dd, *parts, make=True):
+    p = os.path.join(dd, *parts)
+    if make:
+        os.makedirs(p if not os.path.splitext(parts[-1])[1] else os.path.dirname(p), exist_ok=True)
+    return p
+
+
+# ---------------- text ----------------
+def nfkc(s):
+    return unicodedata.normalize('NFKC', s or '')
+
+
+def norm_text(s):
+    """Normalised text for comparison: NFKC, lower-case, whitespace/punctuation removed."""
+    s = nfkc(s).lower()
+    return re.sub(r'[\s　、。，,．.・:：;；!！?？「」『』（）()\[\]【】\-－―~〜～/／]+', '', s)
+
+
+def host_key(url_or_host):
+    """Pacing/robots key: lower-case host, `www.` stripped, non-default port kept."""
+    from urllib.parse import urlparse
+    s = url_or_host if '//' in url_or_host else '//' + url_or_host
+    u = urlparse(s)
+    h = (u.hostname or '').lower().rstrip('.')
+    if h.startswith('www.'):
+        h = h[4:]
+    port = u.port
+    if port and not ((u.scheme == 'http' and port == 80) or (u.scheme == 'https' and port == 443) or (not u.scheme and port in (80, 443))):
+        h = f'{h}:{port}'
+    return h
+
+
+def norm_url(u):
+    from urllib.parse import urlparse
+    p = urlparse((u or '').strip())
+    path = p.path.rstrip('/') or ''
+    return f'{host_key(u)}{path}' + (f'?{p.query}' if p.query else '')
+
+
+COMPANY_SUFFIX_RE = re.compile(r'(株式会社|有限会社|合同会社|\(株\)|\(有\)|一般社団法人|一般財団法人)')
+
+
+def norm_company(name):
+    s = nfkc(name)
+    s = COMPANY_SUFFIX_RE.sub('', s)
+    return re.sub(r'\s+', '', s).lower()
+
+
+# ---------------- dates ----------------
+_ERA = re.compile(r'(令和|平成|R|H)\s*(元|\d{1,2})\s*[年.]\s*(\d{1,2})\s*[月.]\s*(\d{1,2})\s*日?')
+_WEST = re.compile(r'(\d{4})\s*[年/\-.]\s*(\d{1,2})\s*[月/\-.]\s*(\d{1,2})\s*日?')
+_MD = re.compile(r'(\d{1,2})\s*月\s*(\d{1,2})\s*日')
+_ERA_BASE = {'令和': 2018, 'R': 2018, '平成': 1988, 'H': 1988}
+
+
+def _mk(y, m, d):
+    try:
+        return datetime.date(y, m, d)
+    except ValueError:
+        return None
+
+
+def find_dates(text, ref=None):
+    """[(start, end, date)] found in NFKC(text) in order. Year-less M月D日 uses ref's year (rolled forward if far in the past)."""
+    t = nfkc(text)
+    ref = ref or today()
+    found, mask = [], [False] * len(t)
+
+    def take(rx, conv):
+        for m in rx.finditer(t):
+            if any(mask[m.start():m.end()]):
+                continue
+            d = conv(m)
+            if d:
+                for i in range(m.start(), m.end()):
+                    mask[i] = True
+                found.append((m.start(), m.end(), d))
+    take(_ERA, lambda m: _mk(_ERA_BASE[m.group(1)] + (1 if m.group(2) == '元' else int(m.group(2))), int(m.group(3)), int(m.group(4))))
+    take(_WEST, lambda m: _mk(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+
+    def md(m):
+        d = _mk(ref.year, int(m.group(1)), int(m.group(2)))
+        if d and (ref - d).days > 180:
+            d = _mk(ref.year + 1, int(m.group(1)), int(m.group(2)))
+        return d
+    take(_MD, md)
+    found.sort()
+    return found
+
+
+# ---------------- ids ----------------
+def item_id(source_url, title, deadline):
+    key = '|'.join([norm_url(source_url), norm_text(title), deadline or ''])
+    return 'L-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:14]
+
+
+# ---------------- files ----------------
+def read_csv(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline='', encoding='utf-8-sig') as fh:
+        return list(csv.DictReader(fh))
+
+
+def col(row, name, default=''):
+    """Value of the first column whose header starts with `name` (the operator's CSV headers carry suffixes)."""
+    if name in row:
+        return (row.get(name) or '').strip()
+    for k, v in row.items():
+        if k and k.replace('（', '(').startswith(name):
+            return (v or '').strip()
+    return default
+
+
+def append_csv(path, fields, rows):
+    """Append rows (dicts) under an exclusive lock; writes the header for a new file."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with file_lock(path + '.lock'):
+        new = not os.path.exists(path) or os.path.getsize(path) == 0
+        with open(path, 'a', newline='', encoding='utf-8') as fh:
+            w = csv.DictWriter(fh, fieldnames=fields, extrasaction='ignore')
+            if new:
+                w.writeheader()
+            for r in rows:
+                w.writerow(r)
+
+
+def read_jsonl(path):
+    out = []
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass
+    return out
+
+
+def append_jsonl(path, objs):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with file_lock(path + '.lock'):
+        with open(path, 'a', encoding='utf-8') as fh:
+            for o in objs:
+                fh.write(json.dumps(o, ensure_ascii=False) + '\n')
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def file_lock(path):
+    """Exclusive cross-process lock (fcntl.flock on POSIX, msvcrt.locking on Windows)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fh = open(path, 'a+', encoding='utf-8')
+    try:
+        if fcntl:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        elif msvcrt:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        yield fh
+    finally:
+        try:
+            if fcntl:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            elif msvcrt:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            fh.close()

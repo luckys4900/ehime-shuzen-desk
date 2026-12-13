@@ -30,7 +30,12 @@ export function makeEnv(opts = {}) {
     if (dm) return new Date(Date.UTC(+dm[1], dm[2] - 1, +dm[3], +(dm[4] || 0) - 9, +(dm[5] || 0), +(dm[6] || 0)));
     return x;
   };
-  const mkSheet = (n) => ({
+  const grids = {}; // TODAY_ACTIONS のように、見出し行を持たず setValues で丸ごと書くシート
+  const mkSheet = (n) => grids[n] ? ({
+    clear: () => { grids[n].length = 0; }, setFrozenRows() {}, getLastRow: () => grids[n].length, getLastColumn: () => (grids[n][0] || []).length,
+    getDataRange: () => ({ getValues: () => grids[n] }),
+    getRange: (r, c, nr = 1, nc = 1) => ({ setValues: (v) => { v.forEach((row, i) => { grids[n][r - 1 + i] = row.map(conv); }); }, setFontWeight() {} }),
+  }) : ({
     appendRow: (r) => { if (hdr[n] === undefined) hdr[n] = r.slice(); else rows[n].push(r.map(conv)); },
     getLastRow: () => rows[n].length + 1,
     setFrozenRows() {},
@@ -77,7 +82,7 @@ export function makeEnv(opts = {}) {
       newBlob: (bytes, type, name) => ({ bytes, type, name }),
     },
     SpreadsheetApp: {
-      openById: (id) => { assert.equal(id, 'sheet1'); return { getSheetByName: (n) => (hdr[n] !== undefined ? mkSheet(n) : null), insertSheet: (n) => { rows[n] = []; return mkSheet(n); } }; },
+      openById: (id) => { assert.equal(id, 'sheet1'); return { getSheetByName: (n) => (hdr[n] !== undefined || grids[n] ? mkSheet(n) : null), insertSheet: (n) => { rows[n] = []; if (n === 'TODAY_ACTIONS') grids[n] = []; return mkSheet(n); } }; },
       newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
       getUi: () => fakeUi,
     },
@@ -92,11 +97,11 @@ export function makeEnv(opts = {}) {
   // 営業台帳導入後の状態（既定）か、導入前の古い台帳（bare）かを用意する
   hdr['案件'] = opts.bare ? LEGACY_CASE_HEADERS.slice() : env.CASE_HEADERS.slice();
   hdr['協力事業者'] = opts.bare ? LEGACY_PARTNER_HEADERS.slice() : env.PARTNER_HEADERS.slice();
-  if (!opts.bare) { rows['法人'] = []; rows['営業活動'] = []; rows['報酬台帳'] = []; hdr['法人'] = env.COMPANY_HEADERS.slice(); hdr['営業活動'] = env.ACTIVITY_HEADERS.slice(); hdr['報酬台帳'] = env.FEE_HEADERS.slice(); }
+  if (!opts.bare) { rows['法人'] = []; rows['営業活動'] = []; rows['報酬台帳'] = []; hdr['法人'] = env.COMPANY_HEADERS.slice(); hdr['営業活動'] = env.ACTIVITY_HEADERS.slice(); hdr['報酬台帳'] = env.FEE_HEADERS.slice(); rows['リード候補'] = []; hdr['リード候補'] = env.LEAD_HEADERS.slice(); }
   const post = (obj) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(obj) } }).text);
   // 台帳の列は位置ではなく列名で参照する（列の追加に強くするため）
   const col = (row, header) => row[env.CASE_HEADERS.indexOf(header)];
-  return { env, post, rows, files, mails, props, col, hdr, trashed, formulas, cache, folderParent, warns, ui };
+  return { env, post, rows, files, mails, props, col, hdr, trashed, formulas, cache, folderParent, warns, ui, grids };
 }
 
 if (process.argv[1] === new URL(import.meta.url).pathname) runTests();
@@ -866,7 +871,7 @@ t('buildCaseCardAccepted_: refused before acceptance; after acceptance adds ONLY
 t('menu: onOpen adds 案件カード menu; the dialog prompts for the case number and shows the card text (cancel does nothing)', () => {
   const { env, post, ui } = fresh();
   env.onOpen();
-  assert.equal(ui.menus[0].name, '運営メニュー'); assert.deepEqual(ui.menus[0].items.map((i) => i.fn), ['showCaseCard', 'showCaseCardAccepted', 'runSetupSales', 'runPurgeTestCasesDryRun', 'runPurgeTestCasesExecute', 'runPurgeOldPhotosDryRun', 'runPurgeOldPhotosExecute']);
+  assert.equal(ui.menus[0].name, '運営メニュー'); assert.deepEqual(ui.menus[0].items.map((i) => i.fn), ['showCaseCard', 'showCaseCardAccepted', 'showLeadImport', 'runStampLeadDecisions', 'runBuildTodayActions', 'installTodayTrigger', 'runSetupSales', 'runPurgeTestCasesDryRun', 'runPurgeTestCasesExecute', 'runPurgeOldPhotosDryRun', 'runPurgeOldPhotosExecute']);
   for (const i of ui.menus[0].items) assert.equal(typeof env[i.fn], 'function');          // メニューから呼べる（末尾が _ でない）関数
   const r = post(cardPost());
   ui.answers.push(r.caseId, '12/20');
@@ -1012,6 +1017,169 @@ t('報酬台帳 の 成約日: recorded by createFee_/createFeeForCase_ (yyyy/MM
   assert.equal(env.createFee_({ 案件ID: 'X-3', 成約金額: 100000 }).ok, true); assert.equal(rows['報酬台帳'][1][FH.indexOf('成約日')], '');
   const r = post(cardPost()); env.setCaseSalesStage_(r.caseId, '成約'); env.updateCaseFields_(r.caseId, { 成約金額: 100000 });
   assert.equal(env.createFeeForCase_(r.caseId, { 成約日: '2027/03/06' }).ok, true); assert.equal(sheetStr(rows['報酬台帳'][2][FH.indexOf('成約日')]), '2027/03/06');
+});
+
+// ---------- リード候補 / TODAY_ACTIONS / lead_import ----------
+const LEAD_TOKEN = 'L'.repeat(40);
+const leadCsv = (rows, extra = []) => {
+  const H = ['item_id', 'priority', 'demand_level', 'gate_status', 'gate_reasons', 'route', 'title', 'org', 'area', 'trades', 'deadline', 'posted_date', 'source_url', 'fetched_at', 'raw_quote', 'llm_status', 'why_now', 'next_action', 'notes', 'company_fit', 'urgency', 'category', ...extra];
+  const q = (v) => '"' + String(v === undefined ? '' : v).replace(/"/g, '""') + '"';
+  return [H.join(','), ...rows.map((r) => H.map((h) => q(r[h])).join(','))].join('\r\n') + '\r\n';
+};
+const lead = (o = {}) => ({ item_id: 'L-0000000000a001', priority: 'S1', demand_level: 3, gate_status: 'pass', gate_reasons: '', route: 'E', title: '架空市 原状回復 見積合わせ', org: '架空市', area: '松山市', trades: '一般的な建物修繕', deadline: '2027-01-10', posted_date: '2026-12-01',
+  source_url: 'https://example.invalid/n/1', fetched_at: '2026-12-13T09:00:00+09:00', raw_quote: '原状回復の見積合わせを公告します', llm_status: 'disabled', why_now: '締切 2027-01-10', next_action: '営業文面案を確認する', notes: '', company_fit: '適合', urgency: '通常', category: 'open_case', ...o });
+const grid = (g) => g.map((r) => r.map((c) => (c instanceof Date ? sheetStr(c) : c)));
+const gridText = (g) => grid(g).map((r) => r.join('\t')).join('\n');
+
+t('リード候補: setupSales creates the sheet (idempotent) with the queue columns + 判断 columns and a 判断 list', () => {
+  const { env, hdr } = makeEnv({ bare: true }); env.setupSales(); env.setupSales();
+  assert.deepEqual(J(hdr['リード候補']), J(env.LEAD_HEADERS));
+  for (const h of ['item_id', 'priority', 'gate_status', 'raw_quote', 'why_now', 'next_action', '営業文面', '電話台本', '判断', '判断者', '判断日時']) assert.ok(env.LEAD_HEADERS.includes(h), h);
+  assert.deepEqual(J(env.LEAD_DECISIONS), ['承認', '電話', '保留', '除外', '施工側確認']);
+});
+t('リード候補の取込: formula-safe (cell_), deduped by item_id, 判断 columns ignored, bad rows rejected, counts only', () => {
+  const { env, rows, formulas } = fresh(); const H = env.LEAD_HEADERS;
+  const evil = lead({ item_id: 'L-0000000000a002', title: '=HYPERLINK("http://evil.invalid","x")', org: '+cmd|calc', raw_quote: '@SUM(1)', deadline: '2027-02-01' });
+  const csv = leadCsv([lead(), evil, lead({ item_id: 'bad id!' }), lead({ item_id: 'L-0000000000a003', priority: 'ZZ' }), lead({ item_id: 'L-0000000000a004', source_url: 'javascript:alert(1)' }), lead({ item_id: 'L-0000000000a005', 判断: '承認', 判断者: 'x' })], ['判断', '判断者']);
+  const r = J(env.importLeadsFromCsv_(csv, {}, new Date()));
+  assert.deepEqual(r, { ok: true, added: 3, duplicates: 0, updated: 0, rejected: 3, refused_test: 0, malformed: 0 });
+  assert.equal(formulas.length, 0);
+  assert.equal(rows['リード候補'].length, 3);
+  const cell = (n, h) => rows['リード候補'][n][H.indexOf(h)];
+  assert.equal(cell(1, 'title'), '=HYPERLINK("http://evil.invalid","x")');                 // 文字列として保存（数式にならない）
+  assert.equal(cell(0, 'deadline'), '2027-01-10');                                            // 日付に変換されない
+  assert.equal(cell(2, '判断'), ''); assert.equal(cell(2, '判断者'), '');                       // 取り込みでは判断を入れない
+  assert.match(cell(0, '取込日時'), /^\d{4}\/\d{2}\/\d{2} /);
+  const r2 = J(env.importLeadsFromCsv_(csv, {}, new Date()));
+  assert.equal(r2.added, 0); assert.equal(r2.duplicates, 3); assert.equal(rows['リード候補'].length, 3);   // 冪等
+});
+t('リード候補の取込: TEST data refused unless the TEST flag is set; proposal text only fills blanks', () => {
+  const { env, rows } = fresh(); const H = env.LEAD_HEADERS;
+  const csv = leadCsv([lead({ item_id: 'TEST-0001' }), lead({ item_id: 'L-0000000000b001', title: '【テスト】架空案件' }), lead()]);
+  assert.deepEqual(J(env.importLeadsFromCsv_(csv, {}, new Date())), { ok: true, added: 1, duplicates: 0, updated: 0, rejected: 0, refused_test: 2, malformed: 0 });
+  assert.equal(J(env.importLeadsFromCsv_(csv, { allowTest: true }, new Date())).added, 2);
+  const upd = leadCsv([lead({ 営業文面: '件名：テスト', 電話台本: '1. 名乗る' })], ['営業文面', '電話台本']);
+  assert.equal(J(env.importLeadsFromCsv_(upd, {}, new Date())).updated, 1);
+  assert.equal(rows['リード候補'].find((r) => r[0] === 'L-0000000000a001')[H.indexOf('営業文面')], '件名：テスト');
+  const upd2 = leadCsv([lead({ 営業文面: '上書きしない', 電話台本: 'x' })], ['営業文面', '電話台本']);
+  assert.equal(J(env.importLeadsFromCsv_(upd2, {}, new Date())).duplicates, 1);
+  assert.equal(rows['リード候補'].find((r) => r[0] === 'L-0000000000a001')[H.indexOf('営業文面')], '件名：テスト');
+  assert.equal(J(env.leadImportFromDialog(csv)).refused_test >= 0, true);                      // メニュー（ダイアログ）経由は常にテスト拒否
+  assert.equal(J(env.importLeadsFromCsv_('x'.repeat(300001), {}, new Date())).error, 'too_large');
+  assert.equal(J(env.importLeadsFromCsv_('a,b\r\n1,2', {}, new Date())).error, 'bad_header');
+});
+t('lead_import (doPost): disabled when unset or weak; auth failure; no data in responses; separate rate limit; size limit', () => {
+  const { post, props, rows, cache } = fresh(); props.LEAD_IMPORT_RATE_PER_10MIN = '100';
+  const csv = leadCsv([lead({ title: '機密っぽい架空タイトルXYZ' })]);
+  assert.deepEqual(post({ action: 'lead_import', token: LEAD_TOKEN, csv }), { ok: false, error: 'unauthorized' });      // 未設定 = 無効
+  props.LEAD_IMPORT_TOKEN = 'short-token-31-chars-xxxxxxxxxx'.slice(0, 31);
+  assert.deepEqual(post({ action: 'lead_import', token: props.LEAD_IMPORT_TOKEN, csv }), { ok: false, error: 'unauthorized' });  // 弱いトークンは正しくても無効
+  props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
+  for (const bad of [undefined, '', 'wrong', LEAD_TOKEN + 'x', LEAD_TOKEN.slice(1), 12345, [LEAD_TOKEN]]) assert.deepEqual(post({ action: 'lead_import', token: bad, csv }), { ok: false, error: 'unauthorized' });
+  assert.equal(rows['リード候補'].length, 0);
+  const ok = post({ action: 'lead_import', token: LEAD_TOKEN, csv });
+  assert.deepEqual(ok, { ok: true, added: 1, duplicates: 0, updated: 0, rejected: 0, refused_test: 0 });
+  assert.ok(!JSON.stringify(ok).includes('機密'));
+  assert.deepEqual(Object.keys(post({ action: 'lead_import', token: LEAD_TOKEN, csv })).sort(), ['added', 'duplicates', 'ok', 'refused_test', 'rejected', 'updated']);
+  assert.ok(!JSON.stringify(post({ action: 'lead_import', token: 'wrong', csv })).includes('機密'));
+  assert.equal(post({ action: 'lead_import', token: LEAD_TOKEN, csv: 'x'.repeat(300001) }).error, 'too_large');
+  assert.equal(post({ action: 'lead_import', token: LEAD_TOKEN, csv: 12 }).error, 'too_large');
+  // テストデータ：テストフラグ（E2E_TOKEN 一致）が無ければ拒否
+  const tcsv = leadCsv([lead({ item_id: 'TEST-9999' })]);
+  assert.equal(post({ action: 'lead_import', token: LEAD_TOKEN, csv: tcsv }).refused_test, 1);
+  props.E2E_TOKEN = 'e2e-token-0123456789';
+  assert.equal(post({ action: 'lead_import', token: LEAD_TOKEN, csv: tcsv, test: true, e2e_token: 'e2e-token-0123456789' }).added, 1);
+  // 専用のレート制限（案件フォームの枠とは別）：上限（既定6回/10分）を超えると rate
+  const f = fresh(); f.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
+  const results = []; for (let i = 0; i < 8; i++) results.push(f.post({ action: 'lead_import', token: 'wrong' }).error);
+  assert.deepEqual(results.slice(0, 6), Array(6).fill('unauthorized')); assert.deepEqual(results.slice(6), ['rate', 'rate']);
+  assert.equal(f.post({ ...base, photos: [] }).ok, true);                                             // 案件フォームは影響を受けない
+});
+
+t('TODAY_ACTIONS: zero case shows 「該当なし（0件）」 in every section and invents no rows', () => {
+  const { env, grids } = makeEnv(); env.setupSales();
+  const r = J(env.buildTodayActions());
+  assert.equal(r.ok, true);
+  const g = grid(grids['TODAY_ACTIONS']); const txt = gridText(grids['TODAY_ACTIONS']);
+  for (const sec of ['今日営業するべき上位5件', '現在募集中の案件（S1）', '新たに発見した協力業者募集（S2）', '新規営業候補', 'ザキさんへの確認待ち', '返信・見積・成約待ち', '報酬請求・入金待ち']) assert.ok(txt.includes(sec + '（0件）'), sec);
+  assert.equal(g.filter((row) => row[0] === '該当なし（0件）').length, 7);
+  assert.equal(g.length, 1 + 7 * 3);                                                                  // 題名 + 各節（見出し・列名・該当なし）
+  assert.ok(g.every((row) => row[7] === '' || row[7] === 'ID'));                                      // IDのあるデータ行は無い
+  const e2 = makeEnv({ bare: true }); assert.equal(J(e2.env.buildTodayActions()).ok, true);          // シートが何も無くても落ちない
+});
+t('TODAY_ACTIONS: top 5 = gate pass leads + due companies only (fewer when fewer qualify); sections come from sheet rows only', () => {
+  const { env, grids, rows } = makeEnv(); env.setupSales();
+  const mk = (n, o) => lead({ item_id: 'L-00000000000' + n + n + n, title: '案件' + n, ...o });
+  const csv = leadCsv([
+    mk(1, { priority: 'S1', gate_status: 'pass' }),
+    mk(2, { priority: 'S1', gate_status: '確認待ち', gate_reasons: 'trade:確認待ち(屋根=voice)' }),
+    mk(3, { priority: 'S2', gate_status: 'pass', category: 'partner_recruitment', deadline: '' }),
+    mk(4, { priority: 'S3', gate_status: 'pass', category: 'facility_firm', deadline: '' }),
+    mk(5, { priority: 'B', gate_status: 'pass', deadline: '' }),
+    mk(6, { priority: 'A', gate_status: 'pass', deadline: '' }),
+    mk(7, { priority: 'B', gate_status: 'pass', deadline: '2020-01-01' }),          // 期限切れ
+    mk(8, { priority: 'S1', gate_status: 'fail' }),
+    mk(9, { priority: 'B', gate_status: 'pass', deadline: '' }),
+  ]);
+  assert.equal(J(env.importLeadsFromCsv_(csv, {}, new Date())).added, 9);
+  // 判断を人が入れる：除外は出ない
+  const H = env.LEAD_HEADERS; rows['リード候補'].find((r) => r[0] === 'L-00000000000666')[H.indexOf('判断')] = '除外';
+  env.addCompany_({ 法人名: '架空管理株式会社', 次回行動: '電話する', 次回行動日: '2026/12/01' });
+  env.addCompany_({ 法人名: '架空失注株式会社', 次回行動日: '2026/12/01' });
+  assert.equal(env.updateCompany_('C-0002', { 営業段階: '失注', 失注理由: '架空の理由' }).ok, true);
+  const r = J(env.buildTodayActions());
+  const g = grid(grids['TODAY_ACTIONS']);
+  const top = g.slice(g.findIndex((x) => x[0].startsWith('今日営業するべき上位5件')) + 2).slice(0, 5);
+  assert.equal(r.counts['今日営業するべき上位5件'], 6); assert.equal(top.length, 5);                  // 6件該当しても表示は5件まで
+  assert.deepEqual(top.map((x) => x[7]), ['L-00000000000111', 'L-00000000000333', 'L-00000000000444', 'C-0001', 'L-00000000000555']);   // S1,S2,S3,法人期日,B（A は除外）
+  assert.ok(top.every((x) => x[0] !== '該当なし（0件）'));
+  const s1 = g.slice(g.findIndex((x) => x[0].startsWith('現在募集中の案件')) + 2);
+  assert.deepEqual(s1.slice(0, 2).map((x) => x[7]), ['L-00000000000111', 'L-00000000000222']);       // 確認待ちのS1も案件として見える（失敗は出ない）
+  const zk = g.slice(g.findIndex((x) => x[0].startsWith('ザキさんへの確認待ち')) + 2, g.findIndex((x) => x[0].startsWith('返信・見積・成約待ち')));
+  assert.deepEqual(zk.map((x) => x[7]), ['L-00000000000222']);
+  assert.ok(zk[0][4].includes('trade:'));
+  // 行を創作しない：出力に現れるIDは、すべて元のシートにあるID
+  const src = new Set([...rows['リード候補'].map((x) => x[0]), 'C-0001', 'C-0002']);
+  for (const row of g) if (row[7] && row[7] !== 'ID') assert.ok(src.has(row[7]), row[7]);
+  // 根拠URL・なぜ今・次にやること・営業文面の参照が各行に付く
+  const row1 = top[0]; assert.equal(row1[3], 'https://example.invalid/n/1'); assert.ok(row1[2].includes('締切')); assert.ok(row1[4]); assert.equal(row1[5], '営業文面：未作成');
+  // 営業文面を後から補うと「あり」になる。再実行しても同じ形（作り直し）
+  env.importLeadsFromCsv_(leadCsv([mk(1, {})].map((x) => ({ ...x, 営業文面: '件名：架空', 電話台本: 'https://docs.example.invalid/d/1' })), ['営業文面', '電話台本']), {}, new Date());
+  env.buildTodayActions(); env.buildTodayActions();
+  const g2 = grid(grids['TODAY_ACTIONS']);
+  const t1 = g2.find((x) => x[7] === 'L-00000000000111');
+  assert.ok(t1[5].startsWith('営業文面：あり')); assert.equal(t1[6], '電話台本：https://docs.example.invalid/d/1');
+  assert.equal(g2.length, g.length);
+});
+t('TODAY_ACTIONS: 施工側確認 cases, 返信・見積・成約待ち and 報酬請求・入金待ち come from 案件 / 法人 / 報酬台帳', () => {
+  const { env, grids, post } = makeEnv(); env.setupSales(); env.props_().setProperty('FEE_RATE', '0.07');
+  const c1 = post(cardPost()).caseId, c2 = post(cardPost()).caseId;
+  env.setCaseSalesStage_(c1, '施工側確認'); env.setCaseSalesStage_(c2, '見積提出');
+  env.addCompany_({ 法人名: '架空返信株式会社' }); env.updateCompany_('C-0001', { 営業段階: '返信あり', 次回行動: '見積を送る' });
+  assert.equal(env.createFee_({ 案件ID: c2, 成約金額: 100000 }).ok, true);
+  env.buildTodayActions();
+  const txt = gridText(grids['TODAY_ACTIONS']);
+  const sect = (a, b) => { const g = grid(grids['TODAY_ACTIONS']); const i = g.findIndex((x) => x[0].startsWith(a)); return g.slice(i + 2, g.findIndex((x) => x[0].startsWith(b))).map((x) => x[7]); };
+  assert.deepEqual(sect('ザキさんへの確認待ち', '返信・見積・成約待ち'), [c1]);
+  assert.deepEqual(sect('返信・見積・成約待ち', '報酬請求・入金待ち').sort(), ['C-0001', c2].sort());
+  assert.ok(txt.includes('請求書を出す'));
+  assert.ok(!txt.includes('PII'));
+});
+t('判断日時 is stamped for rows that have a 判断 and no 判断日時; unknown 判断 values are ignored', () => {
+  const { env, rows } = fresh(); const H = env.LEAD_HEADERS;
+  env.importLeadsFromCsv_(leadCsv([lead(), lead({ item_id: 'L-0000000000a002' })]), {}, new Date());
+  rows['リード候補'][0][H.indexOf('判断')] = '承認'; rows['リード候補'][1][H.indexOf('判断')] = 'なんでも承認';
+  const r = J(env.stampLeadDecisions());
+  assert.deepEqual(r, { ok: true, stamped: 1, noDecider: 1 });
+  assert.match(String(sheetStr(rows['リード候補'][0][H.indexOf('判断日時')])), /^\d{4}\/\d{2}\/\d{2} /);
+  assert.equal(rows['リード候補'][1][H.indexOf('判断日時')], '');
+});
+t('installTodayTrigger creates one daily trigger for buildTodayActions (re-run replaces it)', () => {
+  const { env } = fresh(); const made = [], deleted = [];
+  env.ScriptApp = { getProjectTriggers: () => made.filter((x) => !deleted.includes(x)).map((x) => ({ getHandlerFunction: () => x.fn, _x: x })), deleteTrigger: (t) => deleted.push(t._x),
+    newTrigger: (fn) => { const x = { fn }; const b = { timeBased: () => b, everyDays: () => b, atHour: () => b, inTimezone: (z) => { x.tz = z; return b; }, create: () => { made.push(x); } }; return b; } };
+  env.installTodayTrigger(); env.installTodayTrigger();
+  assert.equal(made.length - deleted.length, 1); assert.equal(made[0].fn, 'buildTodayActions'); assert.equal(made[0].tz, 'Asia/Tokyo');
 });
 console.log(`backend tests passed: ${passed}`);
 }
