@@ -314,6 +314,12 @@ function prospectCard(c, reload, opts) {
   card.appendChild(h('div', { class: 'row between' }, h('b', { text: c.name, style: 'font-size:18px' }), h('div', { class: 'row' }, c.rank ? badge('ランク ' + c.rank, 'info') : null, h('b', { text: c.total === null || c.total === '' ? '' : c.total + '点' }))));
   card.appendChild(h('div', { class: 'row' }, gateBadge(c.gate), badge(c.stage || '未接触', 'mute'), c.kind ? h('span', { class: 'muted', text: c.kind + (c.city ? '／' + c.city : '') }) : null));
   if (c.blockNote) card.appendChild(h('p', { class: 'status bad', role: 'alert', text: c.blockNote }));
+  if (c.terms) {
+    var tt = c.terms, ok = tt.code === 'OK' || (tt.code === 'NO_TERMS_PAGE' && tt.confirmed);
+    var tl = h('div', { class: 'status ' + (ok ? 'ok' : 'warn'), role: 'note' }, h('div', { class: 'grow' }, h('b', { text: '規約確認：' }), tt.label + (tt.code === 'NO_TERMS_PAGE' && tt.confirmed ? '／人が確認済み（' + tt.confirmedAt + '）' : ''), tt.note && tt.code !== 'RESTRICTED' ? h('div', { class: 'muted', text: 'メモ：' + tt.note }) : null,
+      tt.code === 'NO_TERMS_PAGE' && !tt.confirmed ? h('div', null, h('p', { class: 'muted', text: '規約ページが見つからなかった会社です。人が画面で確認したときだけ、承認できます。' }), h('button', { class: 'primary block', text: '規約ページなしを確認（人が画面で確認）', onclick: function () { confirmSheet('規約ページなしを確認', ['この会社の公式サイトで、規約ページが無いことを、画面で確認しましたか？ あなたの名前と日時が、履歴に残ります。'], '確認した', function () { act(call('adminConfirmNoTerms', c.id), '記録しました', reload); }); } })) : (tt.code === 'FETCH_FAILED' || tt.code === '' ? h('p', { class: 'muted', text: tt.code === '' ? '規約確認が済むまで、承認できません。' : '取得できませんでした。承認するには、規約確認がOKで取り込み直す必要があります。' }) : null)));
+    card.appendChild(tl);
+  }
   if (c.eval) {
     card.appendChild(h('h3', { text: '営業する理由' })); card.appendChild(h('p', { text: c.eval.reason || '（記載なし）' }));
     card.appendChild(h('h3', { text: '需要の根拠' })); card.appendChild(h('p', { text: c.eval.hypothesis || '（記載なし）' }));
@@ -416,6 +422,7 @@ function funnelBox(fn) {
   var box = h('div', { class: 'card' }, h('b', { text: '営業の流れ（件数）' }));
   box.appendChild(h('p', null, '評価台帳 ', h('b', { text: c.evaluated + '社' }), ' → 営業対象（営業対象：OK） ', h('b', { text: num(c.gateOk, c.evaluated) }), ' → 優先 ', h('b', { text: c.priority + (c.reserve ? '（＋予備 ' + c.reserve + '）' : '') }), ' → 初期アプローチ ', h('b', { text: num(c.started, c.priority || c.gateOk) })));
   box.appendChild(h('p', null, '文面：総数 ', h('b', { text: String(m.total) }), ' ／ 品質合格 ', h('b', { text: num(m.passed, m.total) }), ' ／ 一括承認の対象 ', h('b', { text: num(m.bulk, m.passed) }), ' ／ 承認済み ', h('b', { text: num(m.approved, m.passed) }), ' ／ 送付可能（今） ', h('b', { text: num(m.sendable, m.approved) })));
+  if (c.terms) box.appendChild(h('p', { class: 'muted' }, '規約確認：確認済み ', h('b', { text: String(c.terms.ok) }), '／規約ページなし ', h('b', { text: c.terms.noPage + '（人の確認済み ' + c.terms.noPageConfirmed + '）' }), '／制限あり ', h('b', { text: String(c.terms.restricted) }), '／取得できず ', h('b', { text: String(c.terms.failed) }), '／未確認 ', h('b', { text: String(c.terms.none) })));
   if (fn.sendableReason) box.appendChild(h('p', { class: 'status warn', role: 'note', text: '送付可能（今）が0の理由：' + fn.sendableReason }));
   return box;
 }
@@ -695,7 +702,7 @@ SCREENS.setup = function () {
       else if (it.key === 'FORM_ENDPOINT_CONFIRMED') box.appendChild(h('button', { class: 'primary block', text: 'サイトのフォーム接続を確認した', onclick: function () { save('FORM_ENDPOINT_CONFIRMED', true, '確認済みにしました'); } }));
       else if (it.key === 'LEAD_IMPORT_TOKEN') box.appendChild(tokenButton('adminGenerateImportToken', '新しい合言葉を作る'));
       else if (it.key === 'QUEUE_TOKEN') box.appendChild(tokenButton('adminGenerateQueueToken', '新しい合言葉を作る'));
-      else if (it.key === 'FEE_RATE') { var r = textInput('text', '', '例：0.10'), t = textInput('text', '0.10'), s = h('select', { 'aria-label': '端数' }, h('option', { value: 'floor', text: '端数は切り捨て' }), h('option', { value: 'round', text: '端数は四捨五入' })); box.appendChild(field('報酬率（確定してから。0〜1の小数）', r)); box.appendChild(field('消費税率', t)); box.appendChild(s); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '確認して保存', onclick: function () { confirmSheet('報酬率の確認', ['報酬率は ' + r.value + '、消費税は ' + t.value + '、' + (s.value === 'floor' ? '切り捨て' : '四捨五入') + ' で計算します。'], '保存する', function () { act(call('adminSaveFee', r.value, t.value, s.value), '保存しました', render); }); } })); box.appendChild(h('p', { class: 'muted', text: 'まだ決まっていなければ、何も入れないでください（未確定のままにします）。' })); }
+      else if (it.key === 'FEE_RATE') { var r = textInput('text', '', '形式の例：0.07（実際の率ではありません）'), t = textInput('text', '0.10'), s = h('select', { 'aria-label': '端数' }, h('option', { value: 'floor', text: '端数は切り捨て' }), h('option', { value: 'round', text: '端数は四捨五入' })); box.appendChild(field('報酬率（確定してから。0〜1の小数）', r)); box.appendChild(field('消費税率', t)); box.appendChild(s); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '確認して保存', onclick: function () { confirmSheet('報酬率の確認', ['報酬率は ' + r.value + '、消費税は ' + t.value + '、' + (s.value === 'floor' ? '切り捨て' : '四捨五入') + ' で計算します。'], '保存する', function () { act(call('adminSaveFee', r.value, t.value, s.value), '保存しました', render); }); } })); box.appendChild(h('p', { class: 'muted', text: 'まだ決まっていなければ、何も入れないでください（未確定のままにします）。' })); }
       else if (it.key === 'OUTREACH_APPROVERS') { var o = textInput('text', ''); box.appendChild(field('追加の承認者（カンマ区切り。ログイン中の人は自動で承認者になります）', o)); box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '保存', onclick: function () { save('OUTREACH_APPROVERS', o.value); } })); }
       else if (it.key === 'SEND_PREREQS') {
         box.appendChild(h('p', { class: 'muted', text: '1項目ずつ、確認した日付を入れて「確認した」を押します。1つでも未確認の間は、送信の記録・下書きの作成ができません（承認はできます）。' }));

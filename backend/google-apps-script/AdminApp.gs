@@ -128,6 +128,8 @@ function companyView_(c, ctx, detail) {
   if (!detail) return v;
   v.officialUrl = String(c['公式URL'] || ''); v.publicContact = String(c['公開連絡先'] || ''); v.phone = phoneOf_(c['公開連絡先']); v.email = String(c['営業用メール'] || ''); v.emailSource = String(c['営業用メール取得元'] || '');
   v.phoneBlocked = truthy_(c['電話不可']); v.wave = String(c['営業ウェーブ'] || ''); v.lostReason = String(c['失注理由'] || ''); v.verification = String(c['検証状態'] || ''); v.lastContact = String(c['最終接触日'] ? dayStr_(cellDate_(c['最終接触日']) || ctx.now) : '');
+  var tm = companyTerms_(cid, ev, ctx.audits.latest[cid]), cf = String(c['規約ページなし確認'] || '').trim();
+  v.terms = { code: tm.code, note: tm.note, label: tm.label, confirmed: tm.code === 'NO_TERMS_PAGE' && !!cf, confirmedAt: cf };
   v.eval = evalView_(ev); v.messages = views;
   v.log = ctx.hist.filter(function (r) { return String(r.o['対象ID']) === cid || (String(r.o['対象シート']) === '文面監査' && String(r.o['対象ID']) === cid); }).slice(-25).reverse().map(function (r) { return { at: jpDate_(r.o['日時']), field: String(r.o['項目']), before: String(r.o['変更前']), after: String(r.o['変更後']), who: String(r.o['変更者']), reason: String(r.o['理由']) }; });
   v.timeline = acts.slice(-12).reverse().map(function (r) { return { at: jpDate_(r.o['日時']), method: String(r.o['手段']), summary: String(r.o['内容要約']), result: String(r.o['結果']), state: String(r.o['送信状態'] || '') }; });
@@ -300,6 +302,14 @@ function adminToday() {
   return plain_({ ok: true, tasks: tasks.map(function (v) { v.openChannels = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch]; }); return v; }), leads: leads, phoneChoices: PHONE_RESULT_CHOICES, limit: limitFromProp_('OUTREACH_DAILY_CAP', 5) });
 }
 
+function termsCounts_(cx) {
+  var n = { ok: 0, noPage: 0, noPageConfirmed: 0, restricted: 0, failed: 0, none: 0 };
+  Object.keys(cx.evals).forEach(function (cid) {
+    var tm = companyTerms_(cid, cx.evals[cid], cx.audits.latest[cid]), co = cx.companies.filter(function (r) { return String(r.o['法人ID']) === cid; })[0];
+    if (tm.code === 'OK') n.ok++; else if (tm.code === 'NO_TERMS_PAGE') { n.noPage++; if (co && String(co.o['規約ページなし確認'] || '').trim()) n.noPageConfirmed++; } else if (tm.code === 'RESTRICTED') n.restricted++; else if (tm.code === 'FETCH_FAILED') n.failed++; else n.none++;
+  });
+  return n;
+}
 /** 営業の流れの件数と、それぞれの分母。「送付可能（今）」が0のときは、理由を1行で返す */
 function funnel_(cx) {
   var evs = cx.evals, ids = Object.keys(evs), gateOk = ids.filter(function (id) { return String(evs[id]['ゲート']) === 'PASS'; });
@@ -319,7 +329,7 @@ function funnel_(cx) {
   });
   var bulk = bulkCandidates_().items.length, approvedOpen = 0;
   Object.keys(au).forEach(function (cid) { Object.keys(au[cid]).forEach(function (ch) { if (String(au[cid][ch].o['承認']) === '承認済み') approvedOpen++; }); });
-  return { companies: { evaluated: ids.length, gateOk: gateOk.length, priority: Math.min(20, gateOk.length), reserve: Math.max(0, Math.min(10, gateOk.length - 20)), started: Object.keys(started).length },
+  return { companies: { evaluated: ids.length, gateOk: gateOk.length, priority: Math.min(20, gateOk.length), reserve: Math.max(0, Math.min(10, gateOk.length - 20)), started: Object.keys(started).length, terms: termsCounts_(cx) },
     messages: { total: msgTotal, passed: msgPass, bulk: bulk, approved: approvedOpen, sendable: sendable }, sendableReason: sendable === 0 ? (pre || (approvedOpen === 0 ? '承認済みの文面がまだありません（承認は、送信ではありません）' : '承認済みの文面は、すべて送付済みか、連絡できない会社のものです')) : '' };
 }
 /** 営業先の一覧（軽い版。絞り込みは画面側） */
@@ -646,6 +656,7 @@ function adminFeeAdjust(feeId, reason) {
   return res_(adjustFee_(str_(feeId, 20), reason, new Date()));
 }
 // ---- Phase 5：確認タスク・個人物件・パートナー候補・送付の前提条件 ----
+function adminConfirmNoTerms(companyId) { requireRole_('ADMIN'); return res_(confirmNoTerms_(str_(companyId, 20), new Date())); }
 function adminTaskDone(taskId) { requireRole_('ADMIN'); return res_(completeTask_(str_(taskId, 20), new Date())); }
 function adminSetCaseIndividual(caseNo, flag) { requireRole_('ADMIN'); return res_(setCaseIndividual_(str_(caseNo, 60), flag === true || flag === 'true', new Date())); }
 function adminSetCaseCheck(caseNo, key, flag) { requireRole_('ADMIN'); return res_(setCaseCheck_(str_(caseNo, 60), str_(key, 40), flag === true || flag === 'true', new Date())); }

@@ -51,6 +51,25 @@ function importProspectScores_(csvText, now) {
   logHistory_(PROSPECT_SHEET, res.run, '取込', '', res.evaluated + '社を取り込み（拒否 ' + res.rejected.length + '）', '営業先評価の取り込み', now);
   return res;
 }
+/** 規約確認の値（OK／NO_TERMS_PAGE／RESTRICTED／FETCH_FAILED。空＝未実施）。不正なら null */
+function termsCodeOf_(v) { var s = nfkc_(str_(v, 30)).trim().toUpperCase(); if (!s) return ''; return TERMS_CODES.indexOf(s) >= 0 ? s : null; }
+var TERMS_LABEL_ = { OK: '確認済み・制限なし', NO_TERMS_PAGE: '規約ページなし（確認した範囲）', RESTRICTED: '制限あり', FETCH_FAILED: '取得できず（人が画面で確認）', '': '未確認' };
+/** その文面に効く規約確認：文面（監査の行）の値があればそれ、なければ会社の評価の値 */
+function termsEffective_(a, ev) {
+  var ac = a ? String(a.o['規約確認'] || '').trim() : '', ec = ev ? String(ev['規約確認'] || '').trim() : '';
+  var code = termsCodeOf_(ac) || termsCodeOf_(ec) || '';
+  var note = code && ac && termsCodeOf_(ac) === code ? String(a.o['規約確認メモ'] || '') : (ev ? String(ev['規約確認メモ'] || '') : '');
+  return { code: code, note: note };
+}
+/** 規約確認による承認の可否（承認できない理由。無ければ ''） */
+function termsProblem_(company, a, ev) {
+  var t = termsEffective_(a, ev), n = t.note ? '（' + t.note + '）' : '';
+  if (t.code === 'OK') return '';
+  if (t.code === 'RESTRICTED') return '規約に制限があります' + n + '。承認できません';
+  if (t.code === 'FETCH_FAILED') return '規約ページを取得できませんでした' + n + '。人が画面で確認するまで承認できません';
+  if (t.code === 'NO_TERMS_PAGE') return String(company['規約ページなし確認'] || '').trim() ? '' : '規約ページが見つかりませんでした' + n + '。「規約ページなしを確認（人が画面で確認）」を記録すると承認できます';
+  return '規約確認が未実施です（規約確認：未確認）。確認が済むまで承認できません';
+}
 function importProspectRow_(o, now) {
   var importId = str_(o['法人ID'], 40), name = str_(o['法人名'], 200);
   if (!importId || !/^[A-Za-z0-9_\-]{1,40}$/.test(importId)) return { ok: false, reason: '法人IDが不正' };
@@ -62,6 +81,7 @@ function importProspectRow_(o, now) {
   var ch = o['推奨チャネル'] ? channelKey_(o['推奨チャネル']) : '';
   if (o['推奨チャネル'] && !ch) return { ok: false, reason: '推奨チャネルは メール／フォーム／電話（email／form／phone）' };
   if (isPartnerSideName_(name)) return { ok: false, reason: '施工パートナー候補（協力会社）と同じ会社です。顧客の営業先には入れません' };
+  var tc = termsCodeOf_(o['terms_check']); if (tc === null) return { ok: false, reason: 'terms_check は OK／NO_TERMS_PAGE／RESTRICTED／FETCH_FAILED（または空）' };
   var rk = rankCompareFromRow_(o);
   var cid = resolveCompanyId_(importId, name), added = false, blocked = false, updated = false;
   if (!cid) {
@@ -74,7 +94,7 @@ function importProspectRow_(o, now) {
   if (isBlockedCo_(f.row.o)) blocked = true;       // 点数の取り込みは連絡ではないので、その会社自身が除外・再連絡禁止かだけ見る（連絡の側は blockedTwin_ も見る）
   var ev = { '評価ID': '', '実行日': dayStr_(now), '取込ID': importId, '法人ID': cid, '法人名': name, '業種': str_(o['業種'], 40), '市町': str_(o['市町'], 40), 'ゲート': gateOf_(o['ゲート']),
     '合計': total, '優先順位': str_(o['優先順位'], 20), '営業する理由': str_(o['営業する理由'], 1000), '需要仮説': str_(o['需要仮説'], 1000), '根拠URL': str_(o['根拠URL'], 300), '確認日': str_(o['確認日'], 20),
-    '確認済み事実': str_(o['確認済み事実'], 2000), '推測': str_(o['推測'], 2000), '未確定事項': str_(o['未確定事項'], 2000), '推奨チャネル': ch, '順位変更の記録': rk.note, '順位比較': rk.json, '推奨LP': str_(o['推奨LP'], 100), '取込日時': nowStr_(now) };
+    '確認済み事実': str_(o['確認済み事実'], 2000), '推測': str_(o['推測'], 2000), '未確定事項': str_(o['未確定事項'], 2000), '推奨チャネル': ch, '順位変更の記録': rk.note, '順位比較': rk.json, '規約確認': tc, '規約確認メモ': str_(o['terms_check_note'], 300), '推奨LP': str_(o['推奨LP'], 100), '取込日時': nowStr_(now) };
   PROSPECT_SCORE_COLS_.forEach(function (k) { if (k !== '合計') ev[k] = o[k] === '' || o[k] === undefined ? '' : num_(o[k]); });
   var prevEv = latestEvals_()[cid];
   withLock_(function () { var t = mustTable_(PROSPECT_SHEET); ev['評価ID'] = nextSeqId_('E', 5); appendObj_(t.sheet, t.headers, ev); });
@@ -107,6 +127,7 @@ function approveProblem_(cid, ch, a, ev) {
   if (!ev) return '営業先評価がありません（会社の評価が未取込）';
   if (String(ev['ゲート']) !== 'PASS') return '会社のゲートが PASS ではありません（' + String(ev['ゲート']) + '）';
   if (String(f.row.o['営業段階']) === '失注') return '失注の会社です';
+  var tp = termsProblem_(f.row.o, a, ev); if (tp) return tp;
   return '';
 }
 function approveAudit_(cid, ch, now) {
@@ -160,7 +181,7 @@ function excludeCompany_(cid, reason, now) {
 }
 /** 一括承認の候補：最新版が合格・未承認・会社のゲートが PASS・除外でない。ほかは理由つきで数える */
 function bulkCandidates_() {
-  var ev = latestEvals_(), au = auditsByCompany_().latest, co = {}, out = [], skipped = { fail: 0, gate: 0, blocked: 0, done: 0, unaudited: 0, held: 0, sendBlock: 0 };
+  var ev = latestEvals_(), au = auditsByCompany_().latest, co = {}, out = [], skipped = { fail: 0, gate: 0, blocked: 0, done: 0, unaudited: 0, held: 0, sendBlock: 0, terms: 0 };
   ((readTable_('法人') || { rows: [] }).rows).forEach(function (r) { co[String(r.o['法人ID'])] = r.o; });
   Object.keys(au).forEach(function (cid) {
     Object.keys(au[cid]).forEach(function (ch) {
@@ -173,6 +194,7 @@ function bulkCandidates_() {
       if (String(a.o['状態']) === '未監査') { skipped.unaudited++; return; }
       if (String(a.o['状態']) !== '合格') { skipped.fail++; return; }
       if (!ev[cid] || String(ev[cid]['ゲート']) !== 'PASS') { skipped.gate++; return; }
+      if (termsProblem_(c, a, ev[cid])) { skipped.terms++; return; }
       out.push({ cid: cid, name: String(c['法人名']), channel: ch, version: a.o['版'], score: a.o['合計点'], rank: String(ev[cid]['優先順位'] || ''), total: ev[cid]['合計'], subject: String(a.o['件名']) });
     });
   });
@@ -292,7 +314,7 @@ function validateSetting_(key, v) {
     case 'email': if (!emailOf_(v) || emailOf_(v) !== v.toLowerCase()) return { ok: false, message: 'メールアドレスの形式が違います' }; return { ok: true, value: v.toLowerCase() };
     case 'email_list': var parts = v.split(/[,，、\s]+/).filter(Boolean); if (!parts.length || parts.some(function (x) { return !emailOf_(x) || emailOf_(x) !== x.toLowerCase(); })) return { ok: false, message: 'メールアドレスをカンマ区切りで入れてください' }; return { ok: true, value: parts.join(',') };
     case 'https': if (!httpsUrl_(v, 200) || /[?#]/.test(v)) return { ok: false, message: 'https:// から始まるURL（?や#なし）を入れてください' }; return { ok: true, value: v.replace(/\/+$/, '') };
-    case 'rate': { var n = Number(v); if (!v || !isFinite(n) || n < 0 || n > 1) return { ok: false, message: '0〜1 の小数で入れてください（例：0.10）' }; return { ok: true, value: v }; }
+    case 'rate': { var n = Number(v); if (!v || !isFinite(n) || n < 0 || n > 1) return { ok: false, message: '0〜1 の小数で入れてください（形式の例：0.07。実際の率ではありません）' }; return { ok: true, value: v }; }
     case 'int': { var k = Number(v); if (!/^\d{1,9}$/.test(v) || k < d.min || k > d.max) return { ok: false, message: d.min + '〜' + d.max + ' の整数で入れてください' }; return { ok: true, value: String(k) }; }
     case 'enum': if (d.list.indexOf(v) < 0) return { ok: false, message: '選択肢から選んでください' }; return { ok: true, value: v };
     case 'text': if (!v || v.length > d.max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v)) return { ok: false, message: '空、または長すぎます' }; return { ok: true, value: v };
@@ -892,4 +914,26 @@ function rankCompareFromRow_(o) {
     } catch (e) { json = ''; }
   }
   return { note: note, json: json };
+}
+
+// =====================================================================
+// 規約確認（会社ごと）：承認の可否に効く。規約ページが無い会社は、人が画面で確認したと記録したときだけ承認できる
+// =====================================================================
+/** 会社単位の規約確認（評価の値、無ければ文面監査の値）。{code, note, label} */
+function companyTerms_(cid, ev, auditsOfCompany) {
+  var code = ev ? termsCodeOf_(ev['規約確認']) || '' : '', note = code ? String(ev['規約確認メモ'] || '') : '';
+  if (!code) ['email', 'form', 'phone'].some(function (ch) { var a = auditsOfCompany && auditsOfCompany[ch]; var c = a ? termsCodeOf_(a.o['規約確認']) || '' : ''; if (c) { code = c; note = String(a.o['規約確認メモ'] || ''); return true; } return false; });
+  var base = TERMS_LABEL_[code];
+  return { code: code, note: note, label: code === 'RESTRICTED' ? '制限あり（' + (note || '理由の記載なし') + '）' : base };
+}
+function confirmNoTerms_(cid, now) {
+  now = now || new Date();
+  var who = whoHuman_(); if (!who) return fail_('no_approver', '操作している人を特定できません');
+  var f = findCompanyById_(cid); if (!f) return fail_('not_found', '会社が見つかりません');
+  var tm = companyTerms_(cid, latestEvals_()[cid], auditsByCompany_().latest[cid]);
+  if (tm.code !== 'NO_TERMS_PAGE') return fail_('not_needed', 'この会社は「規約ページなし」ではありません（規約確認：' + tm.label + '）');
+  var stamp = nowStr_(now) + ' ' + who;
+  withLock_(function () { setCellByName_(f.table.sheet, f.table.headers, f.row.n, '規約ページなし確認', cellFor_('規約ページなし確認', stamp)); });
+  logHistory_('法人', cid, '規約ページなしを確認', '', '規約ページなしを確認（人が画面で確認）：' + stamp, '規約ページなし＝承認の前に、人が確認した記録', now);
+  return { ok: true, confirmedAt: stamp };
 }

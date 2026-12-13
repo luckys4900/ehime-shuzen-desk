@@ -27,7 +27,7 @@ export function buildDemo(out) {
 .demo-banner button[aria-pressed=true]{background:#fff;color:#7a2e00}
 .demo-banner .sp{flex:1}
 @media (max-width:700px){.demo-banner{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 6px}.demo-banner b,.demo-banner small{grid-column:1/-1}.demo-banner .sp{display:none}.demo-banner button{font-size:11px;padding:2px 4px;line-height:1.25}}`;
-  const banner = (switcher) => `<div class="demo-banner" role="region" aria-label="デモの案内"><b>デモ環境：架空データ・送信機能なし</b><small>${LABEL_ONE_BROWSER}</small>${switcher ? '<span class="sp"></span><button id="v-admin" aria-pressed="true">管理者（オーナー）視点</button><button id="v-partner" aria-pressed="false">ザキさん視点（パートナー）</button>' : '<span class="sp"></span>'}<button id="demo-reset">デモを最初からやり直す</button></div>`;
+  const banner = (switcher) => `<div class="demo-banner" role="region" aria-label="デモの案内"><b>デモ環境：架空データ・送信機能なし</b><small>${LABEL_ONE_BROWSER}</small>${switcher ? '<span class="sp"></span><button id="v-admin" aria-pressed="true">管理者（オーナー）視点</button><button id="v-partner" aria-pressed="false">施工パートナー視点</button>' : '<span class="sp"></span>'}<button id="demo-reset">デモを最初からやり直す</button></div>`;
   // confirm() は表示先によっては使えないため、2回押しで確認する（1回目で文言が変わり、5秒以内にもう一度押すと戻す）
   const resetJs = `(function(){var b=document.getElementById('demo-reset'),t=b.textContent,arm=0,tm;b.onclick=function(){if(arm){clearTimeout(tm);__demo.reset();return;}arm=1;b.textContent='もう一度押すと最初の状態に戻します';tm=setTimeout(function(){arm=0;b.textContent=t;},5000);};})();`;
   const head = (t) => `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${t}</title><style>${css}</style></head>`;
@@ -55,7 +55,7 @@ ${resetJs}
   for (const [n, h] of [['admin.html', adminHtml], ['partner.html', partnerHtml], ['runtime', runtime]]) for (const re of FORBIDDEN) if (re.test(h)) throw new Error(`forbidden pattern ${re} in ${n}`);
   mkdirSync(join(out, 'admin'), { recursive: true }); mkdirSync(join(out, 'partner'), { recursive: true });
   writeFileSync(join(out, 'admin/index.html'), shell); writeFileSync(join(out, 'partner/index.html'), partnerPage);
-  writeFileSync(join(out, 'index.html'), `${head('愛媛修繕デスク 体験版')}<body style="font-family:system-ui;padding:80px 16px 16px">${banner(false).replace(/<button id="demo-reset">.*?<\/button>/, '')}<h1>愛媛修繕デスク 体験版</h1><p><a href="admin/index.html">管理画面（オーナー・ザキさん視点の切り替えつき）</a></p><p><a href="partner/index.html">パートナー画面（スマホ向け・単独）</a></p></body></html>`);
+  writeFileSync(join(out, 'index.html'), `${head('愛媛修繕デスク 体験版')}<body style="font-family:system-ui;padding:80px 16px 16px">${banner(false).replace(/<button id="demo-reset">.*?<\/button>/, '')}<h1>愛媛修繕デスク 体験版</h1><p><a href="admin/index.html">管理画面（オーナー・施工パートナー視点の切り替えつき）</a></p><p><a href="partner/index.html">パートナー画面（スマホ向け・単独）</a></p></body></html>`);
   return out;
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) { const o = join(root, process.argv[2] || 'dist-demo'); buildDemo(o); console.log('built ->', o); }

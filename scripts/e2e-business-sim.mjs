@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { makeEnv } from './test-backend.mjs';
 
 // テスト専用の仮定値。実際の報酬率ではなく、Code.gs・README の既定値にもしない（報酬率は未確定）。この値はシミュレーションの中のスクリプト プロパティにだけ入れる
-const SIM_FEE_RATE = '0.10';
+const SIM_FEE_RATE = '0.07';
 const E2E_TOKEN = 'sim-e2e-token-0123456789';          // 16文字以上（短いと無効）。架空
 const J = (v) => JSON.parse(JSON.stringify(v));
 const png = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg-bytes').toString('base64');
@@ -133,7 +133,7 @@ current = 'A 退去後の小修繕';
   step('成約 → 報酬を作成（成約金額が基準）', '案件シート「成約」「成約金額」列 → createFeeForCase_（報酬台帳に1行）', () => {
     assert.equal(env.updateCaseFields_(A.id, { 成約: 'YES', 成約金額: 180000 }).ok, true); assert.equal(env.setCaseSalesStage_(A.id, '成約').ok, true);
     const f = J(env.createFeeForCase_(A.id, { 報酬発生条件: '(テスト：条件を記入)', 根拠: '(テスト：合意の所在)', 成約日: '2027/03/01' }));
-    assert.deepEqual([f.ok, f.fee, f.tax, f.total], [true, 18000, 1800, 19800]);
+    assert.deepEqual([f.ok, f.fee, f.tax, f.total], [true, 12600, 1260, 13860]);
     const r = feeRows(A.id); assert.equal(r.length, 1);
     assert.equal(feeCol(r[0], '成約金額(税抜)'), 180000); assert.equal(feeCol(r[0], '状態'), '未請求'); assert.equal(feeCol(r[0], '法人ID'), 'C-0001'); assert.equal(feeCol(r[0], '施工パートナーID'), 'PTN-20270101-001');
     assert.equal(Number(feeCol(r[0], '報酬率')), Number(SIM_FEE_RATE));
@@ -145,8 +145,8 @@ current = 'A 退去後の小修繕';
   });
   step('入金を突合（金額ぴったり）→ 入金済・差異 0', '報酬台帳「入金日」「入金額」「差異」「状態」列（recordPayment_）、案件の営業段階を 報酬入金', () => {
     const id = feeCol(feeRows(A.id)[0], '報酬ID');
-    assert.deepEqual([env.recordPayment_(id, '2027/04/25', 19800).status, env.recordPayment_(id, '2027/04/25', 19800).diff], ['入金済', 0]);
-    const r = feeRows(A.id)[0]; assert.equal(feeCol(r, '状態'), '入金済'); assert.equal(feeCol(r, '差異'), 0); assert.equal(feeCol(r, '入金額'), 19800);
+    assert.deepEqual([env.recordPayment_(id, '2027/04/25', 13860).status, env.recordPayment_(id, '2027/04/25', 13860).diff], ['入金済', 0]);
+    const r = feeRows(A.id)[0]; assert.equal(feeCol(r, '状態'), '入金済'); assert.equal(feeCol(r, '差異'), 0); assert.equal(feeCol(r, '入金額'), 13860);
     assert.equal(env.setCaseSalesStage_(A.id, '報酬入金').ok, true); assert.equal(col(caseRow(A.id), '営業段階'), '報酬入金');
   });
   step('入金済の報酬は取消・再請求できない', 'cancelFee_／markFeeInvoiced_ が拒否', () => {
@@ -166,8 +166,8 @@ current = 'B 外壁・屋根';
   step('成約は 480,000 円（見積より大きい）→ 報酬は成約金額 480,000 円で計算（見積金額ではない）', '案件シート「成約金額」列 → createFeeForCase_', () => {
     env.updateCaseFields_(B.id, { 成約: 'YES', 成約金額: 480000 }); env.setCaseSalesStage_(B.id, '成約');
     const f = J(env.createFeeForCase_(B.id, { 成約日: '2027/03/10' }));
-    assert.deepEqual([f.ok, f.fee, f.tax, f.total], [true, 48000, 4800, 52800]);
-    assert.equal(feeCol(feeRows(B.id)[0], '成約金額(税抜)'), 480000); assert.notEqual(feeCol(feeRows(B.id)[0], '報酬額(税抜)'), 25000);
+    assert.deepEqual([f.ok, f.fee, f.tax, f.total], [true, 33600, 3360, 36960]);
+    assert.equal(feeCol(feeRows(B.id)[0], '成約金額(税抜)'), 480000); assert.notEqual(feeCol(feeRows(B.id)[0], '報酬額(税抜)'), 17500);
   });
   step('見積に対する報酬（25,000円）にはならない／二重登録は拒否', 'createFeeForCase_ を再実行', () => {
     assert.equal(feeRows(B.id).length, 1); assert.match(env.createFeeForCase_(B.id).error, /登録済み/);
@@ -186,7 +186,7 @@ current = 'C 売却前の物件整備';
   step('売却前の案件も同じ段階・カード・報酬の流れに乗る（成約 → 報酬の作成まで）', 'updateCaseFields_ → setCaseSalesStage_ → createFeeForCase_', () => {
     operatorConfirmsCompanyQuiet(C.id);
     env.updateCaseFields_(C.id, { 施工パートナーID: 'PTN-20270101-003', 見積金額: 90000, 成約: 'YES', 成約金額: 90000 }); env.setCaseSalesStage_(C.id, '成約');
-    const f = J(env.createFeeForCase_(C.id)); assert.deepEqual([f.ok, f.fee, f.total], [true, 9000, 9900]);
+    const f = J(env.createFeeForCase_(C.id)); assert.deepEqual([f.ok, f.fee, f.total], [true, 6300, 6930]);
   });
 }
 function operatorConfirmsCompanyQuiet(id) { assert.equal(env.updateCaseFields_(id, { 法人ID: 'C-0001' }).ok, true); }
@@ -240,31 +240,31 @@ function toClosed(over, amount, partner) {
     const old = feeCol(feeRows(E2.id)[0], '報酬ID');
     assert.equal(env.cancelFee_(old, '追加工事 50,000円により成約金額を 250,000円に変更').status, '取消');
     const f = J(env.createFeeForCase_(E2.id, { メモ: '追加工事を含む（旧 ' + old + '）' }));
-    assert.deepEqual([f.ok, f.fee, f.total], [true, 25000, 27500]);
+    assert.deepEqual([f.ok, f.fee, f.total], [true, 17500, 19250]);
     const rs = feeRows(E2.id); assert.equal(rs.length, 2); assert.deepEqual(rs.map((r) => feeCol(r, '状態')), ['取消', '未請求']);
     gap('E2-2', '取消して再作成する方法は、請求書を発行済みだと請求の取り消し・再発行が人の作業になる（台帳は請求書番号を持たない）。');
   });
   step('E2c 入金済のあとに追加工事：取消は拒否される。追加分は別の行（案件ID に「-追加1」を付ける運用）で登録する', '報酬台帳に手で createFee_（案件ID＝<案件番号>-追加1、成約金額＝追加分のみ）', () => {
     const cur = feeCol(feeRows(E2.id)[1], '報酬ID');
-    assert.equal(env.markFeeInvoiced_(cur, '2027/03/31').ok, true); assert.equal(env.recordPayment_(cur, '2027/04/25', 27500).status, '入金済');
+    assert.equal(env.markFeeInvoiced_(cur, '2027/03/31').ok, true); assert.equal(env.recordPayment_(cur, '2027/04/25', 19250).status, '入金済');
     assert.equal(env.cancelFee_(cur, '追加工事').error, 'already_paid');
     env.updateCaseFields_(E2.id, { 成約金額: 300000 });                                                                 // さらに追加 50,000円
     assert.match(env.createFeeForCase_(E2.id).error, /登録済み/);
     const f = J(env.createFee_({ 案件ID: E2.id + '-追加1', 法人ID: 'C-0001', 施工パートナーID: 'PTN-20270101-005', 成約金額: 50000, 報酬発生条件: '追加工事（テスト）', 根拠: '(テスト：追加の合意の所在)', メモ: '案件 ' + E2.id + ' の追加工事分' }));
-    assert.deepEqual([f.ok, f.fee, f.total], [true, 5000, 5500]);
+    assert.deepEqual([f.ok, f.fee, f.total], [true, 3500, 3850]);
     gap('E2-3', '入金済のあとの追加工事には専用の機能が無い。「<案件番号>-追加1」という別の案件IDで行を足す手作業の運用になり、案件との紐づけは文字列の規則（台帳の列は増えない）に頼る。');
   });
   const E3 = toClosed({ services: ['水回りの小修繕'] }, 100000, 'PTN-20270101-006');
-  step('E3 入金不足（請求 11,000円 に対して 10,000円）→ 差異あり・差異 -1,000', '報酬台帳「入金額」（recordPayment_）', () => {
+  step('E3 入金不足（請求 7,700円 に対して 7,000円）→ 差異あり・差異 -700', '報酬台帳「入金額」（recordPayment_）', () => {
     const id = feeCol(feeRows(E3.id)[0], '報酬ID');
     env.markFeeInvoiced_(id, '2027/03/31');
-    const r = J(env.recordPayment_(id, '2027/04/25', 10000)); assert.deepEqual([r.ok, r.status, r.diff], [true, '差異あり', -1000]);
-    assert.equal(feeCol(feeRows(E3.id)[0], '状態'), '差異あり'); assert.equal(feeCol(feeRows(E3.id)[0], '差異'), -1000);
+    const r = J(env.recordPayment_(id, '2027/04/25', 7000)); assert.deepEqual([r.ok, r.status, r.diff], [true, '差異あり', -700]);
+    assert.equal(feeCol(feeRows(E3.id)[0], '状態'), '差異あり'); assert.equal(feeCol(feeRows(E3.id)[0], '差異'), -700);
   });
-  step('E3b 不足分（1,000円）が後から入金されても、差異は自動では消えない（最後の入金額で上書きされる）', 'recordPayment_ を再実行して確認', () => {
+  step('E3b 不足分（700円）が後から入金されても、差異は自動では消えない（最後の入金額で上書きされる）', 'recordPayment_ を再実行して確認', () => {
     const id = feeCol(feeRows(E3.id)[0], '報酬ID');
-    const r = J(env.recordPayment_(id, '2027/05/10', 1000)); assert.deepEqual([r.status, r.diff], ['差異あり', -10000]);
-    const ok = J(env.recordPayment_(id, '2027/05/10', 11000)); assert.equal(ok.status, '入金済');
+    const r = J(env.recordPayment_(id, '2027/05/10', 700)); assert.deepEqual([r.status, r.diff], ['差異あり', -7000]);
+    const ok = J(env.recordPayment_(id, '2027/05/10', 7700)); assert.equal(ok.status, '入金済');
     gap('E3-1', '分割入金・不足分の後払いは累計されない：入金額は直近の1回で上書きされる。合計額を人が計算して入れる運用（差異あり → 合計を入力で 入金済）。');
   });
 }

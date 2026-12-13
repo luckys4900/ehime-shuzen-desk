@@ -1,4 +1,4 @@
-// 検証用サーバー（架空データ）：管理者とパートナー（ザキさん）が、別々のブラウザ・別々の利用者として「同じ案件データ」を共有することを確かめるための土台。
+// 検証用サーバー（架空データ）：管理者とパートナー（施工パートナーA）が、別々のブラウザ・別々の利用者として「同じ案件データ」を共有することを確かめるための土台。
 //  - 本物の管理用 Apps Script（Code/Review/Sales/Ai/AdminApp）と、本物のパートナー用 Apps Script（PartnerApp、会社ごとに別プロジェクト）を、
 //    1つの共有メモリ上のスプレッドシート置き場の上で、サーバー側（Node の vm）で実行する。
 //  - 利用者は /login で選ぶ（HttpOnly クッキー）。リクエストごとに Session.getActiveUser().getEmail() をその人にする。
@@ -103,5 +103,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (port === 4173) { console.error('4173 は他の検証で使うため使えません'); process.exit(1); }
   const s = await startServer({ port });
   console.log('検証用サーバー（架空データ）：' + s.url + '/login');
-  console.log('  管理者 admin@example.com ／ ザキさん zaki@example.com ／ パートナーB other@example.com ／ 部外者 stranger@example.com');
+  console.log('  管理者 admin@example.com ／ 施工パートナーA partner-a@example.com ／ パートナーB other@example.com ／ 部外者 stranger@example.com');
 }

@@ -226,8 +226,8 @@ t('calcFee_: floor by default, round when asked, integer yen', () => {
   const { env } = fresh();
   assert.deepEqual(J(env.calcFee_(1234567, '0.07', 'floor', 0.1)), { ok: true, fee: 86419, tax: 8641, total: 95060 });
   assert.deepEqual(J(env.calcFee_(1234567, 0.07, 'round', 0.1)), { ok: true, fee: 86420, tax: 8642, total: 95062 });
-  assert.equal(env.calcFee_(1000000, 0.1).fee, 100000);          // 浮動小数点の誤差が出ない
-  assert.equal(env.calcFee_(1000000, 0.1).tax, 10000);           // 税率の既定は 0.10
+  assert.equal(env.calcFee_(1000000, 0.07).fee, 70000);          // 浮動小数点の誤差が出ない
+  assert.equal(env.calcFee_(1000000, 0.07).tax, 7000);           // 税率の既定は 0.10
   assert.equal(env.calcFee_(999, 0.5, 'floor').fee, 499); assert.equal(env.calcFee_(999, 0.5, 'round').fee, 500);
 });
 t('calcFee_: empty rate is refused as 報酬率未確定, bad amounts are refused', () => {
@@ -522,7 +522,7 @@ t('H-01 public input and CSV import never become formulas in any sheet', () => {
   post({ formType: 'partner', p_company: '=cmd|calc', p_name: '@x', p_tel: '+819011112222', p_email: '=a@b.jp', p_trades: ['=x'], p_note: '-1' });
   env.importCompaniesFromCsv_(csvA + '=1+1,不動産,松山市,,https://example.com/x,,,,,,,,,,@備考\n');
   env.addCompany_({ 法人名: '+bad' }); env.updateCompany_('C-0002', { メモ: '=2+2' });
-  env.createFee_ && (env.props_().setProperty('FEE_RATE', '0.1'), env.createFee_({ 案件ID: '=A1', 成約金額: 1000000, 根拠: '=x' }));
+  env.createFee_ && (env.props_().setProperty('FEE_RATE', '0.07'), env.createFee_({ 案件ID: '=A1', 成約金額: 1000000, 根拠: '=x' }));
   assert.deepEqual(formulas, []);
   assert.equal(rows['法人'][0][env.COMPANY_HEADERS.indexOf('法人名')], '=1+1');       // 文字列として保存される（' は Sheets が取り除く）
   assert.equal(rows['協力事業者'][0][env.PARTNER_HEADERS.indexOf('会社名・屋号')], '=cmd|calc');
@@ -664,7 +664,7 @@ t('M-08 strict yen amounts: calcFee_ / createFee_ / recordPayment_ accept only i
     const c = J(env.calcFee_(bad, 0.1)); assert.equal(c.ok, false, String(bad)); assert.match(c.error, /金額が不正/);
   }
   assert.equal(env.calcFee_(1, 0.1).ok, true); assert.equal(env.calcFee_('1234567', 0.07).fee, 86419); assert.equal(env.calcFee_(9000000000, 1).fee, 9000000000); assert.equal(env.calcFee_('9000000000', 0.1).fee, 900000000);
-  props.FEE_RATE = '0.1';
+  props.FEE_RATE = '0.07';
   for (const bad of ['', null, ' ', '0x10', 0, true]) { assert.equal(env.createFee_({ 案件ID: 'MAT-1', 成約金額: bad }).ok, false); }
   assert.equal(rows['報酬台帳'].length, 0);                         // 0円の報酬行が作られない
   assert.equal(env.createFee_({ 案件ID: 'MAT-1', 成約金額: '1000000' }).ok, true);
@@ -677,7 +677,7 @@ t('M-08 strict yen amounts: calcFee_ / createFee_ / recordPayment_ accept only i
 });
 t('L-02/L-03 createFee_ refuses a duplicate 案件ID (unless cancelled); recordPayment_ refuses a cancelled fee', () => {
   const { env, rows, props } = fresh();
-  props.FEE_RATE = '0.1';
+  props.FEE_RATE = '0.07';
   assert.equal(env.createFee_({ 案件ID: 'MAT-9', 成約金額: 100000 }).ok, true);
   assert.equal(env.createFee_({ 案件ID: 'MAT-9', 成約金額: 100000 }).ok, false);
   rows['報酬台帳'][0][env.FEE_HEADERS.indexOf('状態')] = '取消';
@@ -1876,7 +1876,7 @@ t('営業画面: the menu opens the sidebar; the 7 sections are served; blockers
   const keys = d.blockers.map((b) => b.key);
   for (const k of ['formEndpoint', 'PRODUCTION_LP_OK', 'FEE_RATE', 'LEAD_IMPORT_TOKEN', 'capability', 'night_run']) assert.ok(keys.includes(k), k);
   assert.ok(!keys.includes('SENDER_BLOCK') && !keys.includes('LP_BASE_URL'));                                         // ob() が設定済み
-  delete props.SENDER_BLOCK; delete props.LP_BASE_URL; props.PRODUCTION_LP_OK = 'true'; props.FEE_RATE = '0.1'; props.FORM_ENDPOINT_CONFIRMED = 'true'; props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
+  delete props.SENDER_BLOCK; delete props.LP_BASE_URL; props.PRODUCTION_LP_OK = 'true'; props.FEE_RATE = '0.07'; props.FORM_ENDPOINT_CONFIRMED = 'true'; props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
   const k2 = J(env.blockers_()).map((b) => b.key); assert.ok(k2.includes('SENDER_BLOCK') && k2.includes('LP_BASE_URL')); assert.ok(!k2.includes('PRODUCTION_LP_OK') && !k2.includes('FEE_RATE') && !k2.includes('formEndpoint') && !k2.includes('LEAD_IMPORT_TOKEN'));
   for (const it of ['最低受注規模', '現調条件', '見積条件', '資格・許可', '繁忙期の空き状況', '写真報告可否', '対応不可事項']) env.updateCapability_(it, it, { 状態: '確認済み', 根拠: '施工パートナー' }, '施工パートナー');
   env.updateCapability_('工種', '屋根', { 状態: '確認済み', 根拠: '施工パートナー' }, '施工パートナー');

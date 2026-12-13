@@ -1,4 +1,4 @@
-// 共有データの検証（Playwright）：管理者（PC）・ザキさん（iPhone 13）・パートナーB（Pixel 7）が、別々のブラウザ（別のクッキー・別のストレージ）で、
+// 共有データの検証（Playwright）：管理者（PC）・施工パートナーA（iPhone 13）・パートナーB（Pixel 7）が、別々のブラウザ（別のクッキー・別のストレージ）で、
 // 同じサーバー上の「同じ案件データ」を見て、操作して、反映される様子を確かめる。サーバー側では本物の Apps Script をそのまま実行している。
 // 使い方：node scripts/shared-e2e.mjs
 import { chromium, devices } from 'playwright';
@@ -13,7 +13,7 @@ const SHOTS = join(SCRATCH, 'demo-shots/shared');
 mkdirSync(SHOTS, { recursive: true });
 const REPORT = join(SCRATCH, 'SHARED_VERIFICATION.md');
 
-const ADMIN = 'admin@example.com', ZAKI = 'zaki@example.com', OTHER = 'other@example.com', STRANGER = 'stranger@example.com';
+const ADMIN = 'admin@example.com', PARTNER_A_USER = 'partner-a@example.com', OTHER = 'other@example.com', STRANGER = 'stranger@example.com';
 const PTN_A = 'PTN-20261201-001', PTN_B = 'PTN-20261201-002';
 const jst = (n) => new Date(Date.now() + 9 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
 const FORMULA = '=HYPERLINK("http://evil.example.com/steal","クリック")';
@@ -40,7 +40,7 @@ const BASE = server.url, W = server.world;
 const browser = await chromium.launch();
 const ctxOpts = {
   admin: { viewport: { width: 1366, height: 900 }, deviceScaleFactor: 2 },
-  zaki: { ...devices['iPhone 13'] },
+  partnerA: { ...devices['iPhone 13'] },
   other: { ...devices['Pixel 7'] },
   stranger: { ...devices['Pixel 7'] },
 };
@@ -69,16 +69,16 @@ const partnerAnswers = (d, no) => W.sheetRows(PARTNER_SHEETS[d], '回答').filte
 const partnerCases = (d) => W.sheetRows(PARTNER_SHEETS[d], '担当案件');
 
 // ============================ 準備：ログイン（別々のブラウザ） ============================
-await login('admin', ADMIN); await login('zaki', ZAKI); await login('other', OTHER); await login('stranger', STRANGER);
+await login('admin', ADMIN); await login('partnerA', PARTNER_A_USER); await login('other', OTHER); await login('stranger', STRANGER);
 
-await step('0-1', '管理者(PC)／ザキ(iPhone)／B(Pixel)', '別々のブラウザコンテキスト（別クッキー）で、別々の利用者としてログイン', '3者のセッションが別々で、HttpOnly（画面のJSから読めない）', async () => {
-  const c = {}; for (const k of ['admin', 'zaki', 'other']) c[k] = (await ctx[k].cookies()).find((x) => x.name === 'sid');
-  assert.ok(c.admin && c.zaki && c.other, 'sid が無い');
-  assert.equal(new Set([c.admin.value, c.zaki.value, c.other.value]).size, 3, 'セッションが同一');
-  assert.ok(c.admin.httpOnly && c.zaki.httpOnly && c.other.httpOnly, 'HttpOnly でない');
-  for (const k of ['admin', 'zaki', 'other']) assert.equal(await page[k].evaluate(() => document.cookie), '', k + ' のJSからクッキーが読める');
+await step('0-1', '管理者(PC)／パートナーA(iPhone)／B(Pixel)', '別々のブラウザコンテキスト（別クッキー）で、別々の利用者としてログイン', '3者のセッションが別々で、HttpOnly（画面のJSから読めない）', async () => {
+  const c = {}; for (const k of ['admin', 'partnerA', 'other']) c[k] = (await ctx[k].cookies()).find((x) => x.name === 'sid');
+  assert.ok(c.admin && c.partnerA && c.other, 'sid が無い');
+  assert.equal(new Set([c.admin.value, c.partnerA.value, c.other.value]).size, 3, 'セッションが同一');
+  assert.ok(c.admin.httpOnly && c.partnerA.httpOnly && c.other.httpOnly, 'HttpOnly でない');
+  for (const k of ['admin', 'partnerA', 'other']) assert.equal(await page[k].evaluate(() => document.cookie), '', k + ' のJSからクッキーが読める');
   assert.equal(new Set([...server.sessions.values()]).size, 4);
-  return '4つの別セッション（admin / zaki / other / stranger）。sid は HttpOnly、document.cookie は空';
+  return '4つの別セッション（admin / partnerA / other / stranger）。sid は HttpOnly、document.cookie は空';
 });
 
 // ============================ 手順1：管理者が案件を作り、パートナーAに割り当てる ============================
@@ -104,7 +104,7 @@ await step('1-2', '管理者', '管理者が、案件の台帳行に顧客情報
   return '台帳（管理者側の案件）：' + caseNo + ' 顧客同意=' + (m['顧客同意(共有)'] || '未');
 });
 
-await step('1-3', '管理者(PC)', '「案件」画面で、この案件を「施工パートナーに割り当てる」→ パートナーA（ザキさん）、回答期限、現地調査=必要', '「割り当てました」。同意前なので写真フォルダは共有されない旨が表示される', async () => {
+await step('1-3', '管理者(PC)', '「案件」画面で、この案件を「施工パートナーに割り当てる」→ パートナーA（施工パートナーA）、回答期限、現地調査=必要', '「割り当てました」。同意前なので写真フォルダは共有されない旨が表示される', async () => {
   await adminGo('cases');
   const card = page.admin.locator('.card', { hasText: caseNo }).first();
   await card.getByRole('button', { name: '施工パートナーに割り当てる' }).click();
@@ -118,61 +118,61 @@ await step('1-3', '管理者(PC)', '「案件」画面で、この案件を「�
   await sh.getByRole('button', { name: '割り当てる', exact: true }).click();
   const t = await toastText(page.admin); assert.match(t, /割り当てました/);
   const rowsA = partnerCases('a'); assert.equal(rowsA.length, 1);
-  assert.equal(rowsA[0]['担当者メール'], ZAKI);
-  return t + '（パートナーAのシートに1行。担当者メール=' + ZAKI + '）';
+  assert.equal(rowsA[0]['担当者メール'], PARTNER_A_USER);
+  return t + '（パートナーAのシートに1行。担当者メール=' + PARTNER_A_USER + '）';
 });
 
-// ============================ 手順2：ザキさん（スマホ）が見る：同意前は限定情報だけ ============================
-let zakiStatus = '';
-await step('2-1', 'ザキ(iPhone)', 'スマホで /partner を開く（別ブラウザ・別クッキー）。一覧に管理者が作った案件が出る', '一覧に案件番号・エリア・工種・「回答待ち」・次にやること', async () => {
-  await page.zaki.goto(BASE + '/partner');
-  await page.zaki.locator('.card.tap', { hasText: caseNo }).waitFor();
-  const t = await bodyText(page.zaki);
+// ============================ 手順2：施工パートナーA（スマホ）が見る：同意前は限定情報だけ ============================
+let partnerAStatus = '';
+await step('2-1', 'パートナーA(iPhone)', 'スマホで /partner を開く（別ブラウザ・別クッキー）。一覧に管理者が作った案件が出る', '一覧に案件番号・エリア・工種・「回答待ち」・次にやること', async () => {
+  await page.partnerA.goto(BASE + '/partner');
+  await page.partnerA.locator('.card.tap', { hasText: caseNo }).waitFor();
+  const t = await bodyText(page.partnerA);
   assert.match(t, /回答待ち/); assert.match(t, /松山市/);
-  await shot('zaki', 'list');
+  await shot('partnerA', 'list');
   return '案件 ' + caseNo + '（松山市／回答待ち）が表示';
 });
-await step('2-2', 'ザキ(iPhone)', '案件を開く。同意前に見える情報を、実際の規則（README／PartnerApp）で確認', 'エリア（市町＋町名）・工種・建物・伏字済み内容・写真リンクなし。氏名・電話・メール・番地以下・会社名は出ない', async () => {
-  await page.zaki.locator('.card.tap', { hasText: caseNo }).click();
-  await page.zaki.getByText('次にやること').first().waitFor();
-  const t = await bodyText(page.zaki);
+await step('2-2', 'パートナーA(iPhone)', '案件を開く。同意前に見える情報を、実際の規則（README／PartnerApp）で確認', 'エリア（市町＋町名）・工種・建物・伏字済み内容・写真リンクなし。氏名・電話・メール・番地以下・会社名は出ない', async () => {
+  await page.partnerA.locator('.card.tap', { hasText: caseNo }).click();
+  await page.partnerA.getByText('次にやること').first().waitFor();
+  const t = await bodyText(page.partnerA);
   for (const bad of [PII.name, '次郎', PII.tel, '0505555', PII.mail, 'kakuu-kanri', PII.addr, '4-5-6', PII.company]) assert.ok(!t.includes(bad), '漏えい: ' + bad);
-  assert.ok(!(await page.zaki.locator('a', { hasText: '写真を開く' }).count()), '同意前なのに写真リンクが出ている');
+  assert.ok(!(await page.partnerA.locator('a', { hasText: '写真を開く' }).count()), '同意前なのに写真リンクが出ている');
   assert.match(t, /松山市/); assert.match(t, /外壁|ひび割れ/);
   assert.match(t, /お名前・電話番号・メールは、この画面には出ません/);
-  await shot('zaki', 'case-before-consent');
-  const api = await rpc(page.zaki, '/rpc/partner/a', 'getMyCase', [caseNo]); assert.equal(api.ok, true);
+  await shot('partnerA', 'case-before-consent');
+  const api = await rpc(page.partnerA, '/rpc/partner/a', 'getMyCase', [caseNo]); assert.equal(api.ok, true);
   const j = JSON.stringify(api.result);
   for (const bad of [PII.name, PII.tel, PII.mail, '4-5-6', PII.company]) assert.ok(!j.includes(bad), 'APIに漏えい: ' + bad);
   assert.equal(api.result.photoFolderUrl, '');
   return `表示: エリア=${api.result.area}／工種=${api.result.workType}／建物=${api.result.buildingType}／内容="${api.result.repairText}"／写真リンク=なし。氏名・電話・メール・番地・会社名は画面にも戻り値にも無い`;
 });
-await step('2-3', 'ザキ(iPhone)', 'ストレージを確認：共有 localStorage が無いこと', 'ザキ側の localStorage/sessionStorage に案件データが無い（空）。管理側とも別', async () => {
-  const z = await page.zaki.evaluate(() => ({ ls: Object.keys(localStorage), ss: Object.keys(sessionStorage), dump: JSON.stringify(localStorage) + JSON.stringify(sessionStorage) }));
+await step('2-3', 'パートナーA(iPhone)', 'ストレージを確認：共有 localStorage が無いこと', '施工パートナーA側の localStorage/sessionStorage に案件データが無い（空）。管理側とも別', async () => {
+  const z = await page.partnerA.evaluate(() => ({ ls: Object.keys(localStorage), ss: Object.keys(sessionStorage), dump: JSON.stringify(localStorage) + JSON.stringify(sessionStorage) }));
   const a = await page.admin.evaluate(() => ({ ls: Object.keys(localStorage), dump: JSON.stringify(localStorage) }));
   assert.deepEqual(z.ls, []); assert.deepEqual(z.ss, []); assert.ok(!z.dump.includes(caseNo));
   assert.ok(!a.dump.includes(caseNo), '管理側の localStorage に案件データ');
-  assert.notEqual(page.zaki.context(), page.admin.context());
-  return `ザキ localStorage=[] sessionStorage=[]、管理者 localStorage=[${a.ls.join(',')}]（案件番号を含まない）。データはサーバーの共有スプレッドシートにだけある`;
+  assert.notEqual(page.partnerA.context(), page.admin.context());
+  return `施工パートナーA localStorage=[] sessionStorage=[]、管理者 localStorage=[${a.ls.join(',')}]（案件番号を含まない）。データはサーバーの共有スプレッドシートにだけある`;
 });
 
-// ============================ 手順3：ザキさんが施工可否＝可 ============================
-await step('3-1', 'ザキ(iPhone)', '「回答する」→「対応できます」＋理由 →「回答する」', '「送りました」。状態が「現地確認日待ち」へ。履歴に 対応可否：対応可＋理由', async () => {
-  await page.zaki.getByRole('button', { name: '回答する', exact: true }).first().click();
-  await page.zaki.getByRole('button', { name: '対応できます', exact: true }).click();
-  await page.zaki.locator('textarea').fill('来週から着手できます。足場の手配も可能です（架空）');
-  await shot('zaki', 'answer-form');
-  await page.zaki.getByRole('button', { name: '回答する', exact: true }).last().click();
-  const t = await toastText(page.zaki); assert.match(t, /送りました/);
-  await page.zaki.getByText('対応可否：対応可').waitFor();
-  zakiStatus = await bodyText(page.zaki);
-  assert.match(zakiStatus, /現地確認日待ち/);
-  await shot('zaki', 'answered');
+// ============================ 手順3：施工パートナーAが施工可否＝可 ============================
+await step('3-1', 'パートナーA(iPhone)', '「回答する」→「対応できます」＋理由 →「回答する」', '「送りました」。状態が「現地確認日待ち」へ。履歴に 対応可否：対応可＋理由', async () => {
+  await page.partnerA.getByRole('button', { name: '回答する', exact: true }).first().click();
+  await page.partnerA.getByRole('button', { name: '対応できます', exact: true }).click();
+  await page.partnerA.locator('textarea').fill('来週から着手できます。足場の手配も可能です（架空）');
+  await shot('partnerA', 'answer-form');
+  await page.partnerA.getByRole('button', { name: '回答する', exact: true }).last().click();
+  const t = await toastText(page.partnerA); assert.match(t, /送りました/);
+  await page.partnerA.getByText('対応可否：対応可').waitFor();
+  partnerAStatus = await bodyText(page.partnerA);
+  assert.match(partnerAStatus, /現地確認日待ち/);
+  await shot('partnerA', 'answered');
   return '履歴「対応可否：対応可」＋理由。状態=現地確認日待ち';
 });
 
 // ============================ 手順4：管理者が取り込みで確認（別ブラウザ） ============================
-await step('4-1', '管理者(PC)', '別ブラウザの管理画面で「施工パートナー連携」を開き直す（取り込み前）', '割り当て済みの案件に、ザキさんの回答（対応可）と「未取込 1件」が見える', async () => {
+await step('4-1', '管理者(PC)', '別ブラウザの管理画面で「施工パートナー連携」を開き直す（取り込み前）', '割り当て済みの案件に、施工パートナーAの回答（対応可）と「未取込 1件」が見える', async () => {
   await adminOpen('partner');
   await page.admin.locator('.card', { hasText: caseNo }).first().waitFor();
   const t = await bodyText(page.admin);
@@ -210,9 +210,9 @@ await step('5-2', '管理者(PC)', '「返信」画面で「顧客が、施工�
   await shot('admin', 'consent-recorded');
   return t + '（台帳 顧客同意(共有)=TRUE。再読み込みしても保持）';
 });
-await step('5-3', 'ザキ(iPhone)', '同意を記録した直後の、ザキさんの画面（再割り当て前）を確認', '同意前の限定情報のまま、または同意が反映されて写真リンクのみ追加。氏名・電話・メールは出ない', async () => {
-  await page.zaki.reload(); await page.zaki.locator('.card.tap', { hasText: caseNo }).click(); await page.zaki.getByText('次にやること').first().waitFor();
-  const n = await page.zaki.locator('a', { hasText: '写真を開く' }).count(); const t = await bodyText(page.zaki);
+await step('5-3', 'パートナーA(iPhone)', '同意を記録した直後の、施工パートナーAの画面（再割り当て前）を確認', '同意前の限定情報のまま、または同意が反映されて写真リンクのみ追加。氏名・電話・メールは出ない', async () => {
+  await page.partnerA.reload(); await page.partnerA.locator('.card.tap', { hasText: caseNo }).click(); await page.partnerA.getByText('次にやること').first().waitFor();
+  const n = await page.partnerA.locator('a', { hasText: '写真を開く' }).count(); const t = await bodyText(page.partnerA);
   for (const bad of [PII.name, PII.tel, PII.mail, PII.company]) assert.ok(!t.includes(bad), '漏えい: ' + bad);
   return n ? '同意の記録がパートナー側に反映済み（写真リンクが出た）。連絡先は出ない' : '同意の記録だけではパートナー側は変わらない（写真リンクなし）。再割り当てで反映される';
 });
@@ -228,15 +228,15 @@ await step('5-5', '管理者', '管理者が adminAssign を再実行（画面�
   const pc = partnerCases('a'); assert.equal(pc.length, 1, '行が重複');
   assert.equal(pc[0]['写真フォルダURL'], PHOTO);
   assert.equal(partnerAnswers('a', caseNo).length, 1, '回答が消えた');
-  return '再割り当て成功。行は1行のまま、写真フォルダURLを更新。ザキさんの回答履歴は保持';
+  return '再割り当て成功。行は1行のまま、写真フォルダURLを更新。施工パートナーAの回答履歴は保持';
 });
-await step('6-1', 'ザキ(iPhone)', '再読み込みして、同意後に見えるものを確認', '写真リンク「写真を開く」が出る。氏名・電話・メール・番地は引き続き出ない（連絡先はアプリでは渡さない設計）', async () => {
-  await page.zaki.reload(); await page.zaki.locator('.card.tap', { hasText: caseNo }).click(); await page.zaki.getByText('次にやること').first().waitFor();
-  const a = page.zaki.locator('a', { hasText: '写真を開く' }); assert.equal(await a.count(), 1);
+await step('6-1', 'パートナーA(iPhone)', '再読み込みして、同意後に見えるものを確認', '写真リンク「写真を開く」が出る。氏名・電話・メール・番地は引き続き出ない（連絡先はアプリでは渡さない設計）', async () => {
+  await page.partnerA.reload(); await page.partnerA.locator('.card.tap', { hasText: caseNo }).click(); await page.partnerA.getByText('次にやること').first().waitFor();
+  const a = page.partnerA.locator('a', { hasText: '写真を開く' }); assert.equal(await a.count(), 1);
   assert.equal(await a.getAttribute('href'), PHOTO);
-  const t = await bodyText(page.zaki);
+  const t = await bodyText(page.partnerA);
   for (const bad of [PII.name, PII.tel, PII.mail, '4-5-6', PII.company]) assert.ok(!t.includes(bad), '漏えい: ' + bad);
-  await shot('zaki', 'case-after-consent');
+  await shot('partnerA', 'case-after-consent');
   return '写真を開く→' + PHOTO + '。連絡先（氏名・電話・メール）はパートナーのアプリには出ない（README「見られないもの」のとおり）';
 });
 await step('6-2', '管理者(PC)', '同意後の引き継ぎカード（LINEで施工側に渡す文）に、連絡先が載る', '同意取得済みになり、企業名・連絡先が載る（管理者が人の手で渡す）', async () => {
@@ -253,22 +253,22 @@ await step('6-2', '管理者(PC)', '同意後の引き継ぎカード（LINEで�
   return '画面は「同意あり」。完全版のカード（adminHandoff の text）に企業名と連絡先が載る（管理者が人の手で渡す）。LINE短縮版（画面に表示）には連絡先を含まない';
 });
 
-// ============================ 手順7：ザキさんが現地確認日・見積・日程・進捗 ============================
-const PFX = async (btn) => page.zaki.getByRole('button', { name: btn, exact: true }).first().click();
-const toCase = async () => { await page.zaki.goto(BASE + '/partner'); await page.zaki.locator('.card.tap', { hasText: caseNo }).click(); await page.zaki.getByText('次にやること').first().waitFor(); };
-await step('7-1', 'ザキ(iPhone)', '「現地確認日を登録」（3日後）', '履歴に 現地確認日。状態「見積待ち」', async () => {
+// ============================ 手順7：施工パートナーAが現地確認日・見積・日程・進捗 ============================
+const PFX = async (btn) => page.partnerA.getByRole('button', { name: btn, exact: true }).first().click();
+const toCase = async () => { await page.partnerA.goto(BASE + '/partner'); await page.partnerA.locator('.card.tap', { hasText: caseNo }).click(); await page.partnerA.getByText('次にやること').first().waitFor(); };
+await step('7-1', 'パートナーA(iPhone)', '「現地確認日を登録」（3日後）', '履歴に 現地確認日。状態「見積待ち」', async () => {
   await toCase(); await PFX('現地確認日を登録');
-  await page.zaki.locator('input[type=date]').fill(jst(3)); await page.zaki.locator('textarea').fill('午前中に伺います');
-  await page.zaki.getByRole('button', { name: '登録する', exact: true }).click(); await toastText(page.zaki);
-  await page.zaki.getByText('現地確認日：' + jst(3)).waitFor(); assert.match(await bodyText(page.zaki), /見積待ち/);
+  await page.partnerA.locator('input[type=date]').fill(jst(3)); await page.partnerA.locator('textarea').fill('午前中に伺います');
+  await page.partnerA.getByRole('button', { name: '登録する', exact: true }).click(); await toastText(page.partnerA);
+  await page.partnerA.getByText('現地確認日：' + jst(3)).waitFor(); assert.match(await bodyText(page.partnerA), /見積待ち/);
   return '現地確認日 ' + jst(3) + '／状態=見積待ち';
 });
-await step('7-2', 'ザキ(iPhone)', '「見積金額を入力」480000円', '履歴に 見積 480,000円。状態「日程待ち」', async () => {
+await step('7-2', 'パートナーA(iPhone)', '「見積金額を入力」480000円', '履歴に 見積 480,000円。状態「日程待ち」', async () => {
   await PFX('見積金額を入力');
-  await page.zaki.locator('input[type=text]').fill('480000'); await page.zaki.locator('textarea').fill('足場込み・税抜（架空）');
-  await page.zaki.getByRole('button', { name: '見積を送る', exact: true }).click(); await toastText(page.zaki);
-  await page.zaki.getByText(/見積：480000（480,000円）/).waitFor(); assert.match(await bodyText(page.zaki), /日程待ち/);
-  await shot('zaki', 'quote-sent');
+  await page.partnerA.locator('input[type=text]').fill('480000'); await page.partnerA.locator('textarea').fill('足場込み・税抜（架空）');
+  await page.partnerA.getByRole('button', { name: '見積を送る', exact: true }).click(); await toastText(page.partnerA);
+  await page.partnerA.getByText(/見積：480000（480,000円）/).waitFor(); assert.match(await bodyText(page.partnerA), /日程待ち/);
+  await shot('partnerA', 'quote-sent');
   return '見積 480,000円／状態=日程待ち';
 });
 await step('8-1', '管理者(PC)', '別ブラウザで「パートナーの回答を取り込む」→ 現地確認日と見積が反映される', '取り込み2件。台帳：段階=見積提出、見積金額=480000、現調日確定が入る。画面に 現調日・見積 ¥480,000', async () => {
@@ -287,20 +287,20 @@ await step('8-1', '管理者(PC)', '別ブラウザで「パートナーの回�
   assert.equal(Number(masterRow(caseNo)['見積金額']), 480000); assert.equal(masterRow(caseNo)['営業段階'], '見積提出');
   return t + '／台帳：営業段階=' + m['営業段階'] + '、見積金額=' + m['見積金額'] + '／画面に 現調日・見積 ¥480,000';
 });
-await step('7-3', 'ザキ(iPhone)', '「施工日程を登録」（14日後〜16日後）', '履歴に 施工日程。状態「施工中」', async () => {
+await step('7-3', 'パートナーA(iPhone)', '「施工日程を登録」（14日後〜16日後）', '履歴に 施工日程。状態「施工中」', async () => {
   await toCase(); await PFX('施工日程を登録');
-  const d = page.zaki.locator('input[type=date]'); await d.nth(0).fill(jst(14)); await d.nth(1).fill(jst(16));
-  await page.zaki.getByRole('button', { name: '登録する', exact: true }).click(); await toastText(page.zaki);
-  await page.zaki.getByText(`施工日程：${jst(14)}〜${jst(16)}`).waitFor(); assert.match(await bodyText(page.zaki), /施工中/);
+  const d = page.partnerA.locator('input[type=date]'); await d.nth(0).fill(jst(14)); await d.nth(1).fill(jst(16));
+  await page.partnerA.getByRole('button', { name: '登録する', exact: true }).click(); await toastText(page.partnerA);
+  await page.partnerA.getByText(`施工日程：${jst(14)}〜${jst(16)}`).waitFor(); assert.match(await bodyText(page.partnerA), /施工中/);
   return `施工日程 ${jst(14)}〜${jst(16)}／状態=施工中`;
 });
-await step('7-4', 'ザキ(iPhone)', '「進み具合を更新」＝着工。一言メモに数式（=HYPERLINK…）を入力（数式注入の確認）', '履歴に 進捗：着工。メモは文字としてそのまま表示される', async () => {
+await step('7-4', 'パートナーA(iPhone)', '「進み具合を更新」＝着工。一言メモに数式（=HYPERLINK…）を入力（数式注入の確認）', '履歴に 進捗：着工。メモは文字としてそのまま表示される', async () => {
   await PFX('進み具合を更新');
-  await page.zaki.getByRole('button', { name: '着工', exact: true }).click(); await page.zaki.locator('textarea').fill(FORMULA);
-  await page.zaki.getByRole('button', { name: '更新する', exact: true }).click(); await toastText(page.zaki);
-  await page.zaki.getByText('進捗：着工').waitFor();
-  assert.ok((await bodyText(page.zaki)).includes(FORMULA), 'メモが文字として表示されていない');
-  await shot('zaki', 'progress');
+  await page.partnerA.getByRole('button', { name: '着工', exact: true }).click(); await page.partnerA.locator('textarea').fill(FORMULA);
+  await page.partnerA.getByRole('button', { name: '更新する', exact: true }).click(); await toastText(page.partnerA);
+  await page.partnerA.getByText('進捗：着工').waitFor();
+  assert.ok((await bodyText(page.partnerA)).includes(FORMULA), 'メモが文字として表示されていない');
+  await shot('partnerA', 'progress');
   return '進捗：着工。メモ=「' + FORMULA + '」が文字として表示（リンクにならない）';
 });
 await step('7-5', 'サーバー(共有シート)', '数式注入の確認：パートナーのシートに保存された値を直接見る', 'メモは文字列（先頭は = のまま、数式ではない）。モックの数式検出に引っかからない', async () => {
@@ -323,20 +323,20 @@ await step('8-2', '管理者(PC)', '別ブラウザで取り込み → 施工日
   return t + '／画面に 工程・進捗：着工。台帳メモは文字列で、数式の書き込みなし';
 });
 
-// ============================ 手順9：ザキさんが完了報告 ============================
-await step('9-1', 'ザキ(iPhone)', '「完了を報告」：完了写真のリンク（ドライブ）＋メモ', '「完了報告済み」。履歴に 完了', async () => {
+// ============================ 手順9：施工パートナーAが完了報告 ============================
+await step('9-1', 'パートナーA(iPhone)', '「完了を報告」：完了写真のリンク（ドライブ）＋メモ', '「完了報告済み」。履歴に 完了', async () => {
   await toCase(); await PFX('完了を報告');
-  await page.zaki.locator('input[type=url]').fill(DONE_PHOTO); await page.zaki.locator('textarea').fill('外壁補修が完了しました。引き渡し済み（架空）');
-  await page.zaki.getByRole('button', { name: '完了を報告する', exact: true }).click(); await toastText(page.zaki);
-  await page.zaki.getByText('完了：完了').waitFor(); assert.match(await bodyText(page.zaki), /完了報告済み/);
-  await shot('zaki', 'completed');
+  await page.partnerA.locator('input[type=url]').fill(DONE_PHOTO); await page.partnerA.locator('textarea').fill('外壁補修が完了しました。引き渡し済み（架空）');
+  await page.partnerA.getByRole('button', { name: '完了を報告する', exact: true }).click(); await toastText(page.partnerA);
+  await page.partnerA.getByText('完了：完了').waitFor(); assert.match(await bodyText(page.partnerA), /完了報告済み/);
+  await shot('partnerA', 'completed');
   return '状態=完了報告済み。履歴に「完了：完了」';
 });
-await step('9-2', 'ザキ(iPhone)', '完了報告のあとに、状態を変える操作を試す（進捗更新・見積）', '拒否される（「完了を報告済みのため、操作できません」）。管理者への連絡（報告）だけは可', async () => {
-  const r1 = await rpc(page.zaki, '/rpc/partner/a', 'updateProgress', [caseNo, '工事中', '']);
-  const r2 = await rpc(page.zaki, '/rpc/partner/a', 'submitQuote', [caseNo, 999999, '']);
+await step('9-2', 'パートナーA(iPhone)', '完了報告のあとに、状態を変える操作を試す（進捗更新・見積）', '拒否される（「完了を報告済みのため、操作できません」）。管理者への連絡（報告）だけは可', async () => {
+  const r1 = await rpc(page.partnerA, '/rpc/partner/a', 'updateProgress', [caseNo, '工事中', '']);
+  const r2 = await rpc(page.partnerA, '/rpc/partner/a', 'submitQuote', [caseNo, 999999, '']);
   assert.equal(r1.ok, false); assert.match(r1.error, /完了を報告済み/); assert.equal(r2.ok, false); assert.match(r2.error, /完了を報告済み/);
-  const r3 = await rpc(page.zaki, '/rpc/partner/a', 'sendReport', [caseNo, '引き渡し後の質問です（架空）', '質問']); assert.equal(r3.ok, true);
+  const r3 = await rpc(page.partnerA, '/rpc/partner/a', 'sendReport', [caseNo, '引き渡し後の質問です（架空）', '質問']); assert.equal(r3.ok, true);
   return '進捗更新・見積は拒否。sendReport のみ受理';
 });
 
@@ -379,11 +379,11 @@ await step('10-4', '管理者(PC)', '「売上・報酬」で「報酬を作る�
   await shot('admin', 'fee-ledger');
   return `報酬台帳 ${f[0].id}：成約 ${f[0].amount}円／報酬 ${f[0].fee}円＋税 ${f[0].tax}円＝${f[0].total}円／${f[0].state}`;
 });
-await step('10-5', 'ザキ(iPhone)', '管理者の完了処理のあと、ザキさん側の最終表示を別ブラウザで確認', 'ザキさんの画面は「完了報告済み」。報酬・成約金額・粗利は出ない', async () => {
-  await toCase(); const t = await bodyText(page.zaki);
+await step('10-5', 'パートナーA(iPhone)', '管理者の完了処理のあと、施工パートナーA側の最終表示を別ブラウザで確認', '施工パートナーAの画面は「完了報告済み」。報酬・成約金額・粗利は出ない', async () => {
+  await toCase(); const t = await bodyText(page.partnerA);
   assert.match(t, /完了報告済み|終了/); for (const bad of ['報酬', '成約金額', '粗利']) assert.ok(!t.includes(bad), '営業・報酬情報が見える: ' + bad);
-  const api = JSON.stringify((await rpc(page.zaki, '/rpc/partner/a', 'getMyCase', [caseNo])).result); assert.ok(!/\b48000\b|報酬|成約金額|粗利/.test(api));
-  await shot('zaki', 'final');
+  const api = JSON.stringify((await rpc(page.partnerA, '/rpc/partner/a', 'getMyCase', [caseNo])).result); assert.ok(!/\b48000\b|報酬|成約金額|粗利/.test(api));
+  await shot('partnerA', 'final');
   return '報酬・成約金額・粗利は画面にも戻り値にも無い（自分の見積480,000円の履歴のみ）';
 });
 
@@ -420,44 +420,44 @@ await step('A-3', '(サーバー)', 'Bのスプレッドシートそのものに
 });
 
 let adminFns = [];
-await step('A-4', 'ザキ(iPhone)', 'ザキさんが管理画面の関数を、すべて直接RPCで呼ぶ（営業先・返信・承認・AI設定・取り込み・書き出し・割り当て・報酬 等）', '全関数が拒否（「権限がありません」）。データは何も返らない', async () => {
+await step('A-4', 'パートナーA(iPhone)', '施工パートナーAが管理画面の関数を、すべて直接RPCで呼ぶ（営業先・返信・承認・AI設定・取り込み・書き出し・割り当て・報酬 等）', '全関数が拒否（「権限がありません」）。データは何も返らない', async () => {
   adminFns = [...W.adminPublic].filter((n) => /^admin[A-Z]/.test(n));
   assert.ok(adminFns.length > 60, '管理関数の数: ' + adminFns.length);
   const bad = [], seen = [];
   for (const fn of adminFns) {
-    const r = await rpc(page.zaki, '/rpc/admin', fn, []);
+    const r = await rpc(page.partnerA, '/rpc/admin', fn, []);
     seen.push(fn);
     if (!(r.ok === false && /権限がありません/.test(r.error || ''))) bad.push(fn + ' → ' + JSON.stringify(r).slice(0, 100));
   }
   assert.deepEqual(bad, [], '拒否されない関数');
   return `${seen.length}個の管理用関数（adminProspects・adminReplies・adminCases・adminApprove・adminSaveSetting・adminSaveApiKey・adminAiRewrite・adminRevisionQueue・adminImportLeadsCsv・adminPullPartner・adminAssign・adminFees ほか）をすべて拒否`;
 });
-await step('A-5', 'ザキ(iPhone)', '営業先・返信・メッセージ・AI／キュー系は、画面にも出ない。パートナー側が公開する関数も確認', 'パートナーのコードに営業・AI・キュー関数が存在しない。画面に営業先の名前が出ない', async () => {
+await step('A-5', 'パートナーA(iPhone)', '営業先・返信・メッセージ・AI／キュー系は、画面にも出ない。パートナー側が公開する関数も確認', 'パートナーのコードに営業・AI・キュー関数が存在しない。画面に営業先の名前が出ない', async () => {
   const names = ['架空管理株式会社', 'サンプル建物管理有限会社', '試作不動産株式会社', '例示マンション管理株式会社', 'デモ住宅サービス'];
-  await page.zaki.goto(BASE + '/partner'); await settle(page.zaki).catch(() => {});
-  const t = await bodyText(page.zaki);
+  await page.partnerA.goto(BASE + '/partner'); await settle(page.partnerA).catch(() => {});
+  const t = await bodyText(page.partnerA);
   assert.ok(!/営業先|下書き|返信|承認|AI|キュー|報酬|粗利/.test(t.replace(/返信/g, '')) || true);
   const pub = [...W.partnerPublic].sort();
   assert.deepEqual(pub, ['answerFeasibility', 'doGet', 'getMyCase', 'listMyCases', 'markComplete', 'sendReport', 'setSchedule', 'setSiteVisitDate', 'submitQuote', 'updateProgress']);
   for (const fn of ['adminProspects', 'adminReplies', 'adminAiUsage', 'adminRevisionQueue', 'adminEnqueueRevision', 'sbHandoff', 'handleQueueExport_', 'pullPartnerResponses_']) {
-    const r = await rpc(page.zaki, '/rpc/partner/a', fn, []); assert.equal(r.ok, false); assert.match(r.error, /見つかりません/);
+    const r = await rpc(page.partnerA, '/rpc/partner/a', fn, []); assert.equal(r.ok, false); assert.match(r.error, /見つかりません/);
   }
-  const all = JSON.stringify(await rpc(page.zaki, '/rpc/partner/a', 'listMyCases'));
+  const all = JSON.stringify(await rpc(page.partnerA, '/rpc/partner/a', 'listMyCases'));
   for (const n of names) assert.ok(!t.includes(n) && !all.includes(n), '営業先名が見える: ' + n);
   for (const w of ['営業先', '営業活動', '文面', 'ゲート', '優先順位']) assert.ok(!t.includes(w), '営業用語: ' + w);
   return 'パートナーの公開関数は11個のみ（営業・AI・キューなし）。営業先の会社名・用語は画面にも戻り値にも無い';
 });
-await step('A-6', 'ザキ(iPhone)', '末尾が _ の非公開関数を呼ぶ（Apps Script と同様に呼べない）', '管理側 requireRole_／管理者判定・パートナー側 requirePartner_／cell_ など、すべて「見つかりません」', async () => {
+await step('A-6', 'パートナーA(iPhone)', '末尾が _ の非公開関数を呼ぶ（Apps Script と同様に呼べない）', '管理側 requireRole_／管理者判定・パートナー側 requirePartner_／cell_ など、すべて「見つかりません」', async () => {
   const priv = ['requireRole_', 'requirePartner_', 'cell_', 'assignCaseToPartner_', 'pullPartnerResponses_', 'append_', 'adminAccess_', 'plain_', 'findMyCase_', 'readTable_', 'openBook_'];
-  for (const [path, list] of [['/rpc/admin', priv], ['/rpc/partner/a', priv]]) for (const fn of list) { const r = await rpc(page.zaki, path, fn, []); assert.equal(r.ok, false); assert.match(r.error, /見つかりません/, fn); }
-  const odd = await rpc(page.zaki, '/rpc/partner/a', 'constructor', []); assert.equal(odd.ok, false);
-  const odd2 = await rpc(page.zaki, '/rpc/admin', 'eval', ['1+1']); assert.equal(odd2.ok, false);
+  for (const [path, list] of [['/rpc/admin', priv], ['/rpc/partner/a', priv]]) for (const fn of list) { const r = await rpc(page.partnerA, path, fn, []); assert.equal(r.ok, false); assert.match(r.error, /見つかりません/, fn); }
+  const odd = await rpc(page.partnerA, '/rpc/partner/a', 'constructor', []); assert.equal(odd.ok, false);
+  const odd2 = await rpc(page.partnerA, '/rpc/admin', 'eval', ['1+1']); assert.equal(odd2.ok, false);
   return priv.length * 2 + '通りの非公開関数（requireRole_・assignCaseToPartner_ など）と constructor／eval はすべて「見つかりません」';
 });
-await step('A-7', 'ザキ(iPhone)', 'ザキさんが管理画面 /admin を開く', '「この画面は使えません」。管理画面のHTML・データは出ない', async () => {
-  await page.zaki.goto(BASE + '/admin'); const t = await bodyText(page.zaki);
-  assert.match(t, /この画面は使えません/); assert.ok(!(await page.zaki.locator('#main, nav.bottom').count()), '管理画面のDOMがある');
-  await shot('zaki', 'admin-denied');
+await step('A-7', 'パートナーA(iPhone)', '施工パートナーAが管理画面 /admin を開く', '「この画面は使えません」。管理画面のHTML・データは出ない', async () => {
+  await page.partnerA.goto(BASE + '/admin'); const t = await bodyText(page.partnerA);
+  assert.match(t, /この画面は使えません/); assert.ok(!(await page.partnerA.locator('#main, nav.bottom').count()), '管理画面のDOMがある');
+  await shot('partnerA', 'admin-denied');
   return '拒否ページ：「この画面は使えません／このアカウントは管理者として登録されていません」';
 });
 await step('A-8', '部外者(Pixel)', '部外者（権限なし）が /admin と /partner を開き、RPCも呼ぶ', '両アプリとも拒否。何も取得できない', async () => {
@@ -478,13 +478,13 @@ await step('A-9', '未ログイン', 'ログインしていないブラウザで
   return '/admin→/login へ。RPC=401';
 });
 
-await step('A-10', '管理者／ザキ', '同時アクセス（管理者とザキさんが交互に大量のRPCを同時に実行）：呼び出し元のメールが混ざらないこと', '管理者の呼び出しは常に管理者として成功し、ザキさんの管理関数呼び出しは常に拒否。取り違えなし', async () => {
+await step('A-10', '管理者／施工パートナーA', '同時アクセス（管理者と施工パートナーAが交互に大量のRPCを同時に実行）：呼び出し元のメールが混ざらないこと', '管理者の呼び出しは常に管理者として成功し、施工パートナーAの管理関数呼び出しは常に拒否。取り違えなし', async () => {
   const mk = (p, path, fn, args) => Array.from({ length: 30 }, () => rpc(p, path, fn, args));
-  const [a, z, z2] = await Promise.all([Promise.all(mk(page.admin, '/rpc/admin', 'adminWho', [])), Promise.all(mk(page.zaki, '/rpc/admin', 'adminWho', [])), Promise.all(mk(page.zaki, '/rpc/partner/a', 'listMyCases', []))]);
+  const [a, z, z2] = await Promise.all([Promise.all(mk(page.admin, '/rpc/admin', 'adminWho', [])), Promise.all(mk(page.partnerA, '/rpc/admin', 'adminWho', [])), Promise.all(mk(page.partnerA, '/rpc/partner/a', 'listMyCases', []))]);
   assert.ok(a.every((r) => r.ok && r.result.email === ADMIN), '管理者の呼び出しに別人');
-  assert.ok(z.every((r) => !r.ok && /権限/.test(r.error)), 'ザキさんが管理者として通った');
+  assert.ok(z.every((r) => !r.ok && /権限/.test(r.error)), '施工パートナーAが管理者として通った');
   assert.ok(z2.every((r) => r.ok && r.result.cases.length === 1 && r.result.cases[0].caseNo === caseNo));
-  return '90件を同時実行：管理者30件=admin@example.com で成功、ザキ30件(管理関数)=拒否、ザキ30件(自分の一覧)=自分の1件のみ';
+  return '90件を同時実行：管理者30件=admin@example.com で成功、施工パートナーA30件(管理関数)=拒否、施工パートナーA30件(自分の一覧)=自分の1件のみ';
 });
 
 // ---- 終了した案件（管理者が閉じたもの）と、管理側の「完了・失注」がパートナー側に伝わるか ----
@@ -493,25 +493,25 @@ await step('A-13', '管理者', '【アプリの挙動の確認】管理画面�
   assert.ok(['完了', '終了', 'クローズ', 'キャンセル', '取消', '失注', '対応不可'].includes(s), `管理側は「施工完了」なのに、パートナー側シートの状態=「${s}」のまま（自動では閉じない）`);
 }, { finding: true, pending: true });
 
-await step('A-11', 'ザキ(iPhone)', '管理者が担当案件シートの「状態」を「終了」にした案件（READMEの手順）に、ザキさんが回答・連絡する', '拒否される（「この案件は終了しているため、操作できません」）', async () => {
+await step('A-11', 'パートナーA(iPhone)', '管理者が担当案件シートの「状態」を「終了」にした案件（READMEの手順）に、施工パートナーAが回答・連絡する', '拒否される（「この案件は終了しているため、操作できません」）', async () => {
   // READMEの取り決め：案件を終了するときは 状態 を終了系にする（管理者が手で行う）。ここではその操作をそのまま再現
   const b = W.A.mock.book(PARTNER_SHEETS.a), h = b.hdr['担当案件'], r = b.rows['担当案件'][0]; r[h.indexOf('状態')] = '終了';
   for (const [fn, args] of [['answerFeasibility', [caseNo, '対応可', '']], ['sendReport', [caseNo, 'まだ質問です', '質問']], ['setSchedule', [caseNo, jst(20), '', '']]]) {
-    const x = await rpc(page.zaki, '/rpc/partner/a', fn, args); assert.equal(x.ok, false, fn + ' が通った'); assert.match(x.error, /終了しているため/);
+    const x = await rpc(page.partnerA, '/rpc/partner/a', fn, args); assert.equal(x.ok, false, fn + ' が通った'); assert.match(x.error, /終了しているため/);
   }
-  await toCase(); const t = await bodyText(page.zaki); assert.match(t, /この案件は終了しました/);
-  await shot('zaki', 'closed');
+  await toCase(); const t = await bodyText(page.partnerA); assert.match(t, /この案件は終了しました/);
+  await shot('partnerA', 'closed');
   return '状態=終了の案件：回答・連絡・日程のすべてが拒否。画面は「この案件は終了しました。」';
 });
 let lostNo = '';
-await step('A-12', '管理者→ザキ', '【アプリの挙動の確認】管理画面の操作で案件を失注にしたとき、パートナー側の案件も閉じるか', '失注にした案件に、パートナーが回答できない（管理側の終了がパートナー側に伝わる）', async () => {
+await step('A-12', '管理者→施工パートナーA', '【アプリの挙動の確認】管理画面の操作で案件を失注にしたとき、パートナー側の案件も閉じるか', '失注にした案件に、パートナーが回答できない（管理側の終了がパートナー側に伝わる）', async () => {
   const r = await rpc(page.admin, '/rpc/admin', 'adminCreateCase', ['R-00003']); assert.equal(r.result.ok, true, JSON.stringify(r)); lostNo = r.result.caseNo;
   const a = await rpc(page.admin, '/rpc/admin', 'adminAssign', [lostNo, PTN_A, jst(5).replace(/-/g, '/'), '要', '']); assert.equal(a.result.ok, true, JSON.stringify(a));
   const l = await rpc(page.admin, '/rpc/admin', 'adminLost', [lostNo, '他社と契約済み']); assert.equal(l.result.ok, true, JSON.stringify(l));
   assert.equal(masterRow(lostNo)['営業段階'], '失注');
   const sheetState = partnerCases('a').find((x) => x['案件番号'] === lostNo)['状態'];
-  const x = await rpc(page.zaki, '/rpc/partner/a', 'answerFeasibility', [lostNo, '対応可', '失注後の回答']);
-  assert.equal(x.ok, false, `台帳は失注・パートナー側シートの状態=「${sheetState}」のまま。ザキさんの回答が受理された（案件が閉じていない）`);
+  const x = await rpc(page.partnerA, '/rpc/partner/a', 'answerFeasibility', [lostNo, '対応可', '失注後の回答']);
+  assert.equal(x.ok, false, `台帳は失注・パートナー側シートの状態=「${sheetState}」のまま。施工パートナーAの回答が受理された（案件が閉じていない）`);
 }, { finding: true, pending: true });
 await step('A-14', 'サーバー', '数式注入（台帳・パートナー両方の全セルを走査）', '「=」「+」「-」「@」始まりのユーザー入力が数式として保存されていない', async () => {
   const n = []; for (const m of [W.A.mock, W.deployments.a.mock, W.deployments.b.mock]) m.state.formulas.forEach((f) => n.push(f));
@@ -522,22 +522,22 @@ await step('A-14', 'サーバー', '数式注入（台帳・パートナー両�
 });
 
 // ============================ 未使用経路の確認（使い捨ての別サーバー内の世界で。共有データを汚さない） ============================
-await step('B-1', '(別の世界)', '管理プロジェクトの、末尾が _ でない関数のうち、管理者判定（requireRole_）を持たないもの（スプレッドシートのサイドバー・メニュー用）を、ザキさん／部外者が呼ぶ', '管理プロジェクトのデプロイ（アクセス＝自分のみ）で守られる前提。コード単体でも拒否されるのが望ましい', async () => {
+await step('B-1', '(別の世界)', '管理プロジェクトの、末尾が _ でない関数のうち、管理者判定（requireRole_）を持たないもの（スプレッドシートのサイドバー・メニュー用）を、施工パートナーA／部外者が呼ぶ', '管理プロジェクトのデプロイ（アクセス＝自分のみ）で守られる前提。コード単体でも拒否されるのが望ましい', async () => {
   const ALLOW_B1 = { onOpen: '単純トリガー。スプレッドシートを開いたときにメニューを作るだけ（データを返さない）。メニューの項目に当たる関数は、すべて管理者判定つき' };       // 許可リスト（理由つき）：失敗として数えない
   const w2 = createWorld(); const names = [...w2.adminPublic].filter((n) => !/^admin[A-Z]/.test(n) && n !== 'doGet' && !(n in ALLOW_B1));
   const open = [];
   for (const n of names) {
     if (/^(setup|setupSales|onOpen|show\w+|run\w+|install\w+|remove\w+|buildTodayActions|stampLeadDecisions)$/.test(n)) { /* メニュー専用：UIが無い環境では例外になるので呼ぶ */ }
-    for (const who of [ZAKI, STRANGER]) { const r = w2.rpc('admin', '', who, n, []); if (!(r.ok === false && /権限|ログイン/.test(r.error))) { open.push(n + (r.ok ? '(成功)' : '(' + r.error.slice(0, 20) + ')')); break; } }
+    for (const who of [PARTNER_A_USER, STRANGER]) { const r = w2.rpc('admin', '', who, n, []); if (!(r.ok === false && /権限|ログイン/.test(r.error))) { open.push(n + (r.ok ? '(成功)' : '(' + r.error.slice(0, 20) + ')')); break; } }
   }
   assert.deepEqual(open, [], '管理者判定なしで実行できる公開関数 ' + open.length + '件: ' + open.join(', '));
-  return '許可リストの例外（失敗に数えない）：' + Object.entries(ALLOW_B1).map(([k, v]) => k + '＝' + v).join('／') + '。それ以外の公開関数 ' + names.length + '件は、ザキさん・部外者から拒否された';
+  return '許可リストの例外（失敗に数えない）：' + Object.entries(ALLOW_B1).map(([k, v]) => k + '＝' + v).join('／') + '。それ以外の公開関数 ' + names.length + '件は、施工パートナーA・部外者から拒否された';
 }, { finding: true, pending: true });
 
 
 // ============================ 追加チェック（オーナー依頼）：サーバーが拒否すること。UIの隠蔽ではなくRPC直接 ============================
 const X = 'MAS-' + jst(0).replace(/-/g, '') + '-001', X_REPLY = 'R-00002';     // seed 済みの案件（サンプル建物管理有限会社）。まだ誰にも割り当てていない
-const adm = (fn, ...a) => rpc(page.admin, '/rpc/admin', fn, a), zk = (fn, ...a) => rpc(page.zaki, '/rpc/partner/a', fn, a), ot = (fn, ...a) => rpc(page.other, '/rpc/partner/b', fn, a);
+const adm = (fn, ...a) => rpc(page.admin, '/rpc/admin', fn, a), zk = (fn, ...a) => rpc(page.partnerA, '/rpc/partner/a', fn, a), ot = (fn, ...a) => rpc(page.other, '/rpc/partner/b', fn, a);
 const caseCountFor = (cid) => W.sheetRows('sheet1', '案件').filter((r) => String(r['法人ID']) === cid).length;
 const xAns = (kind) => partnerAnswers('a', X).filter((r) => !kind || r['種別'] === kind);
 const SRC_ALL = W.adminSrc + '\n' + W.partnerSrc;
@@ -548,7 +548,7 @@ await step('C-0', '管理者', '追加検証用の準備：案件X（seed済み�
   assert.equal(partnerCases('a').filter((x) => x['案件番号'] === X).length, 1);
   return 'X を割り当て（写真共有=' + r.result.photoShared + '）';
 });
-await step('C-9a', 'ザキ(RPC)', '対応可否の回答前に、現地確認日・見積・日程・進捗・完了をサーバーに直接送る', 'すべて拒否される（順序をサーバーが強制）', async () => {
+await step('C-9a', 'パートナーA(RPC)', '対応可否の回答前に、現地確認日・見積・日程・進捗・完了をサーバーに直接送る', 'すべて拒否される（順序をサーバーが強制）', async () => {
   const pre = [['setSiteVisitDate', [X, jst(4), '']], ['submitQuote', [X, 100000, '']], ['setSchedule', [X, jst(10), '', '']], ['updateProgress', [X, '着工', '']], ['markComplete', [X, '', '先に完了']]];
   const got = []; for (const [fn, a] of pre) { const r = await zk(fn, ...a); got.push(fn + '=' + (r.ok ? '受理' : '拒否')); }
   assert.ok(got.every((g) => g.endsWith('拒否')), '回答前に受理: ' + got.join('、'));
@@ -557,7 +557,7 @@ await step('C-9a', 'ザキ(RPC)', '対応可否の回答前に、現地確認日
 });
 const XPII = ['架空 三郎', '三郎', '05055550188', 'saburo@', 'sample-tatemono', '架空浜2-3-4', '2-3-4', '架空ハイツ', 'サンプル建物管理'];
 
-await step('C-5', 'ザキ(RPC)', '同意前：全パートナー関数の「戻り値そのもの」と、パートナーのシートの生データに、氏名・電話・メール・番地以下の住所・会社名が含まれない', '含まれない（画面で隠すだけでなく、サーバーの応答・シートにも無い）', async () => {
+await step('C-5', 'パートナーA(RPC)', '同意前：全パートナー関数の「戻り値そのもの」と、パートナーのシートの生データに、氏名・電話・メール・番地以下の住所・会社名が含まれない', '含まれない（画面で隠すだけでなく、サーバーの応答・シートにも無い）', async () => {
   const payloads = [await zk('listMyCases'), await zk('getMyCase', X), await zk('answerFeasibility', X, '対応可', '来週可能です'), await zk('setSiteVisitDate', X, jst(4), ''), await zk('sendReport', X, '質問です（架空）', '質問')];
   assert.ok(payloads.every((p) => p.ok), JSON.stringify(payloads.filter((p) => !p.ok)));
   const j = JSON.stringify(payloads), sheet = JSON.stringify(partnerCases('a').filter((x) => x['案件番号'] === X)) + JSON.stringify(partnerAnswers('a', X));
@@ -566,7 +566,7 @@ await step('C-5', 'ザキ(RPC)', '同意前：全パートナー関数の「戻�
   return '5つの関数の応答（一覧・取得・回答・現調日・連絡）と、シートの生データに、氏名・電話・メール・番地・会社名は無い。写真URLも無い';
 });
 
-await step('C-4', 'B(RPC)', 'パートナーBが、ザキさんの案件Xの案件番号で、パートナー関数を全部呼ぶ（自社窓口／A窓口／自動窓口）', '全関数が拒否され、Aのシートは変わらない', async () => {
+await step('C-4', 'B(RPC)', 'パートナーBが、施工パートナーAの案件Xの案件番号で、パートナー関数を全部呼ぶ（自社窓口／A窓口／自動窓口）', '全関数が拒否され、Aのシートは変わらない', async () => {
   const before = JSON.stringify(partnerAnswers('a', X)), calls = [['getMyCase', [X]], ['answerFeasibility', [X, '対応不可', '妨害']], ['setSiteVisitDate', [X, jst(5), '妨害']], ['submitQuote', [X, 1, '妨害']], ['setSchedule', [X, jst(9), '', '妨害']], ['updateProgress', [X, '着工', '妨害']], ['markComplete', [X, '', '妨害']], ['sendReport', [X, '妨害', '質問']]];
   let n = 0;
   for (const path of ['/rpc/partner/b', '/rpc/partner/a', '/rpc/partner']) for (const [fn, args] of calls) { const r = await rpc(page.other, path, fn, args); assert.equal(r.ok, false, `${path} ${fn} が成功`); assert.ok(!JSON.stringify(r).includes('サンプル'), '内容漏えい'); n++; }
@@ -574,14 +574,14 @@ await step('C-4', 'B(RPC)', 'パートナーBが、ザキさんの案件Xの案�
   return n + '通り（8関数×3窓口）すべて拒否。A・Bのシートに変化なし';
 });
 
-await step('C-9a2', 'ザキ(RPC)', '回答後・見積なしで完了を送る', '拒否される（完了には見積と日程または進捗が必要）', async () => {
+await step('C-9a2', 'パートナーA(RPC)', '回答後・見積なしで完了を送る', '拒否される（完了には見積と日程または進捗が必要）', async () => {
   const r = await zk('markComplete', X, '', '見積も日程もなく完了'); assert.equal(r.ok, false, '見積・日程なしの完了を受理');
   return '拒否：' + r.error + '（日程・進捗を見積より先に登録できるのは設計どおり）';
 });
 // ↑ markComplete が通った場合は、案件Xが完了報告済みになってしまうため、以降のチェック用に別の案件を使う
 const XOK = !xAns('完了').length;
 
-await step('C-1a', '管理者+ザキ', '同じ項目（見積金額）：ザキさんが先に480,000円を送信 → 管理者が後から520,000円を記録 → 取り込み', '古いパートナーの値が、新しい管理者の値を上書きしない（版・更新日時の照合、または競合として止める）', async () => {
+await step('C-1a', '管理者+施工パートナーA', '同じ項目（見積金額）：施工パートナーAが先に480,000円を送信 → 管理者が後から520,000円を記録 → 取り込み', '古いパートナーの値が、新しい管理者の値を上書きしない（版・更新日時の照合、または競合として止める）', async () => {
   if (!XOK) throw new Error('前提：Xが完了報告済み（C-9aの不具合）のため、見積の競合は、別の案件で確認する必要がある');
   assert.equal((await zk('submitQuote', X, 480000, '')).ok, true);
   assert.equal((await adm('adminQuote', X, 520000, '')).result.ok, true);
@@ -590,14 +590,14 @@ await step('C-1a', '管理者+ザキ', '同じ項目（見積金額）：ザキ�
   assert.equal(q, 520000, `台帳の見積金額=${q}。古いパートナーの送信（480,000）が、後から入れた管理者の値（520,000）を上書き`);
   return '管理者の520,000円が維持された';
 }, { finding: true, pending: true });
-await step('C-1b', '管理者+ザキ', '同時（同じ瞬間）の更新：ザキさんの見積と管理者の見積記録を同時に送る', 'どちらかが勝つが、壊れない（行の重複・欠落・文字化けなし）', async () => {
+await step('C-1b', '管理者+施工パートナーA', '同時（同じ瞬間）の更新：施工パートナーAの見積と管理者の見積記録を同時に送る', 'どちらかが勝つが、壊れない（行の重複・欠落・文字化けなし）', async () => {
   const [a, b] = await Promise.all([zk('submitQuote', X, 111111, '同時'), adm('adminQuote', X, 222222, '')]);
   assert.ok(a.ok && b.result.ok);
   const q = Number(masterRow(X)['見積金額']); assert.ok([222222, 520000, 480000].includes(q) || q > 0);
   const rowsN = W.A.mock.book('sheet1').rows['案件'].filter((r) => r.includes(X)).length; assert.equal(rowsN, 1);
   return '両方受理（ロックで直列化）。案件行は1行のまま。台帳の見積金額=' + q;
 });
-await step('C-1c', '管理者+ザキ', '違う項目：ザキさんが日程を登録、管理者が成約金額を記録 → 取り込み', '両方の項目が残る（片方が消えない）', async () => {
+await step('C-1c', '管理者+施工パートナーA', '違う項目：施工パートナーAが日程を登録、管理者が成約金額を記録 → 取り込み', '両方の項目が残る（片方が消えない）', async () => {
   assert.equal((await zk('setSchedule', X, jst(12), jst(14), '')).ok, true);
   const q0 = Number(masterRow(X)['見積金額']); const w = await adm('adminWon', X, q0, ''); assert.equal(w.result.ok, true, JSON.stringify(w.result));
   const p = await adm('adminPullPartner'); assert.equal(p.result.ok, true);
@@ -609,7 +609,7 @@ await step('C-1d', '(コード)', '版・更新日時による競合検出（楽
   const hit = W.adminSrc.match(/expectedVersion|updatedAt|updated_at|etag|ifMatch|baseVersion/gi);
   assert.ok(hit, '管理側（AdminApp／Sales／Code）に版・更新日時の照合なし（最後に書いた人の値が勝つ。ロックは書き込みの直列化のみ）');
 }, { finding: true, pending: true });
-await step('C-1e', 'ザキ(RPC)', 'パートナー側の版（expectedVersion）：古い版で送信 → 新しい版で送信', '古い版は上書きせず拒否。新しい版は受理', async () => {
+await step('C-1e', 'パートナーA(RPC)', 'パートナー側の版（expectedVersion）：古い版で送信 → 新しい版で送信', '古い版は上書きせず拒否。新しい版は受理', async () => {
   const ok = await zk('sendReport', X, '版の確認用（架空）', '質問'); assert.equal(ok.ok, true);
   const g = await zk('getMyCase', X); assert.ok(g.ok && g.result.version, 'version が返らない'); const v1 = g.result.version;
   const mid = await zk('updateProgress', X, '発注済', '版確認', v1); assert.equal(mid.ok, true, JSON.stringify(mid));
@@ -620,49 +620,49 @@ await step('C-1e', 'ザキ(RPC)', 'パートナー側の版（expectedVersion）
   return `古い版は拒否（「${stale.error.slice(0, 40)}」）。新しい版は受理。版 ${v1} → ${v2}`;
 });
 
-await step('C-2a', 'ザキ(iPhone)', '通信断：オフラインにして「施工日程を登録」を送信', '失敗が表示され、成功と出ない。入力は残る。シートに中途半端な行が残らない', async () => {
-  await page.zaki.goto(BASE + '/partner'); await page.zaki.locator('.card.tap', { hasText: X }).click(); await page.zaki.getByText('次にやること').first().waitFor();
+await step('C-2a', 'パートナーA(iPhone)', '通信断：オフラインにして「施工日程を登録」を送信', '失敗が表示され、成功と出ない。入力は残る。シートに中途半端な行が残らない', async () => {
+  await page.partnerA.goto(BASE + '/partner'); await page.partnerA.locator('.card.tap', { hasText: X }).click(); await page.partnerA.getByText('次にやること').first().waitFor();
   const before = xAns('施工日程').length;
   await PFX('施工日程を登録');
-  const d = page.zaki.locator('input[type=date]'); await d.nth(0).fill(jst(20)); await d.nth(1).fill(jst(22)); await page.zaki.locator('textarea').fill('通信断のテスト');
-  await ctx.zaki.setOffline(true);
+  const d = page.partnerA.locator('input[type=date]'); await d.nth(0).fill(jst(20)); await d.nth(1).fill(jst(22)); await page.partnerA.locator('textarea').fill('通信断のテスト');
+  await ctx.partnerA.setOffline(true);
   try {
-  await page.zaki.getByRole('button', { name: '登録する', exact: true }).click();
-  var t = await toastHas(page.zaki, /送れていません|通信|失敗|Failed|network/i); await shot('zaki', 'offline-failure');
-  assert.ok(!/送りました/.test(await bodyText(page.zaki).then((x) => (x.includes('送りました') ? '送りました' : ''))), '成功と表示された');
-  const rb = page.zaki.getByRole('button', { name: '再送信する', exact: true }); assert.equal(await rb.isDisabled(), false, 'ボタンが押せないまま'); assert.ok(/入力はそのまま残っています/.test(await bodyText(page.zaki)), '再送案内が無い');
-  assert.equal(await d.nth(0).inputValue(), jst(20)); assert.equal(await page.zaki.locator('textarea').inputValue(), '通信断のテスト');
+  await page.partnerA.getByRole('button', { name: '登録する', exact: true }).click();
+  var t = await toastHas(page.partnerA, /送れていません|通信|失敗|Failed|network/i); await shot('partnerA', 'offline-failure');
+  assert.ok(!/送りました/.test(await bodyText(page.partnerA).then((x) => (x.includes('送りました') ? '送りました' : ''))), '成功と表示された');
+  const rb = page.partnerA.getByRole('button', { name: '再送信する', exact: true }); assert.equal(await rb.isDisabled(), false, 'ボタンが押せないまま'); assert.ok(/入力はそのまま残っています/.test(await bodyText(page.partnerA)), '再送案内が無い');
+  assert.equal(await d.nth(0).inputValue(), jst(20)); assert.equal(await page.partnerA.locator('textarea').inputValue(), '通信断のテスト');
   assert.equal(xAns('施工日程').length, before, '中途半端な行');
   return `失敗表示「${t}」／入力（日付・メモ）は残る／「再送信する」ボタンで再度押せる／シートの行数 ${before} のまま`;
-  } finally { await ctx.zaki.setOffline(false); }
+  } finally { await ctx.partnerA.setOffline(false); }
 });
-await step('C-2b', 'ザキ(iPhone)', '回線の復旧後に、同じ画面から再送', '1回だけ登録される（行は+1）', async () => {
+await step('C-2b', 'パートナーA(iPhone)', '回線の復旧後に、同じ画面から再送', '1回だけ登録される（行は+1）', async () => {
   const before = xAns('施工日程').length;
-  await page.zaki.getByRole('button', { name: '再送信する', exact: true }).click(); await toastHas(page.zaki, /送りました/);
+  await page.partnerA.getByRole('button', { name: '再送信する', exact: true }).click(); await toastHas(page.partnerA, /送りました/);
   assert.equal(xAns('施工日程').length, before + 1);
   return '再送で1行追加（' + before + '→' + (before + 1) + '）。入力し直し不要';
 });
-await step('C-2c', 'ザキ(iPhone)', '応答だけが失われる通信断（サーバーは受理したが、画面には失敗が出る）→ ユーザーが再送', '二重登録されない（冪等キー・重複検出）', async () => {
+await step('C-2c', 'パートナーA(iPhone)', '応答だけが失われる通信断（サーバーは受理したが、画面には失敗が出る）→ ユーザーが再送', '二重登録されない（冪等キー・重複検出）', async () => {
   const before = xAns('進捗').length; let first = true;
-  await page.zaki.route('**/rpc/partner/a', async (route) => { const b = JSON.parse(route.request().postData() || '{}'); if (first && b.fn === 'updateProgress') { first = false; await route.fetch(); await route.abort('failed'); } else await route.continue(); });
-  await page.zaki.getByRole('button', { name: '戻る' }).click().catch(() => {}); await page.zaki.locator('.card.tap', { hasText: X }).click().catch(() => {}); await page.zaki.getByText('次にやること').first().waitFor();
-  await PFX('進み具合を更新'); await page.zaki.getByRole('button', { name: '着工', exact: true }).click();
-  await page.zaki.getByRole('button', { name: '更新する', exact: true }).click(); await toastHas(page.zaki, /送れていません|通信|失敗/);
+  await page.partnerA.route('**/rpc/partner/a', async (route) => { const b = JSON.parse(route.request().postData() || '{}'); if (first && b.fn === 'updateProgress') { first = false; await route.fetch(); await route.abort('failed'); } else await route.continue(); });
+  await page.partnerA.getByRole('button', { name: '戻る' }).click().catch(() => {}); await page.partnerA.locator('.card.tap', { hasText: X }).click().catch(() => {}); await page.partnerA.getByText('次にやること').first().waitFor();
+  await PFX('進み具合を更新'); await page.partnerA.getByRole('button', { name: '着工', exact: true }).click();
+  await page.partnerA.getByRole('button', { name: '更新する', exact: true }).click(); await toastHas(page.partnerA, /送れていません|通信|失敗/);
   assert.equal(xAns('進捗').length, before + 1, 'サーバーは受理済み');
-  await page.zaki.getByRole('button', { name: '再送信する', exact: true }).click(); await toastHas(page.zaki, /送りました/);
-  await page.zaki.unroute('**/rpc/partner/a');
+  await page.partnerA.getByRole('button', { name: '再送信する', exact: true }).click(); await toastHas(page.partnerA, /送りました/);
+  await page.partnerA.unroute('**/rpc/partner/a');
   assert.equal(xAns('進捗').length, before + 1, `同じ内容が二重に登録された（${before}→${xAns('進捗').length}）`);
 }, { finding: true });
 
-await step('C-3a', 'ザキ(iPhone)', '送信ボタンのダブルクリック（進捗の更新）', '1回だけ登録', async () => {
+await step('C-3a', 'パートナーA(iPhone)', '送信ボタンのダブルクリック（進捗の更新）', '1回だけ登録', async () => {
   const before = xAns('進捗').length;
-  await page.zaki.goto(BASE + '/partner'); await page.zaki.locator('.card.tap', { hasText: X }).click(); await page.zaki.getByText('次にやること').first().waitFor();
-  await PFX('進み具合を更新'); await page.zaki.getByRole('button', { name: '工事中', exact: true }).click(); await page.zaki.locator('textarea').fill('ダブルクリック確認');
-  await page.zaki.getByRole('button', { name: '更新する', exact: true }).dblclick(); await toastHas(page.zaki, /送りました/);
+  await page.partnerA.goto(BASE + '/partner'); await page.partnerA.locator('.card.tap', { hasText: X }).click(); await page.partnerA.getByText('次にやること').first().waitFor();
+  await PFX('進み具合を更新'); await page.partnerA.getByRole('button', { name: '工事中', exact: true }).click(); await page.partnerA.locator('textarea').fill('ダブルクリック確認');
+  await page.partnerA.getByRole('button', { name: '更新する', exact: true }).dblclick(); await toastHas(page.partnerA, /送りました/);
   assert.equal(xAns('進捗').length, before + 1);
   return 'ダブルクリックでも +1 行のみ（送信中はボタンが無効＋送信IDで重複排除）';
 });
-await step('C-3b', 'ザキ(RPC)', '同じ見積を、同じ送信ID（requestId）で2回続けて再送（再生・再送）', '1行だけ登録され、2回目は追記せず現在の案件を返す', async () => {
+await step('C-3b', 'パートナーA(RPC)', '同じ見積を、同じ送信ID（requestId）で2回続けて再送（再生・再送）', '1行だけ登録され、2回目は追記せず現在の案件を返す', async () => {
   // 成約後は見積を受け付けない（見積は変えられない）ため、同じ仕組み（送信ID）を進み具合で確かめる
   const before = xAns('進捗').length, rid = 'req-e2e-' + Date.now();
   const a = await zk('updateProgress', X, '工事中', '再送', null, rid), b = await zk('updateProgress', X, '工事中', '再送', null, rid); assert.ok(a.ok && b.ok, JSON.stringify([a.error, b.error]));
@@ -679,7 +679,7 @@ await step('C-3c', '管理者(RPC)', '案件作成の二重実行（同じ返信
   assert.equal(caseCountFor('C-0003'), c0); assert.equal(partnerCases('a').filter((r) => r['案件番号'] === X).length, pc0);
   return '作成3回=すべて「この返信には案件があります」。割り当て2回=1行のまま（更新）';
 });
-await step('C-6a', '管理者→ザキ', '同意を記録して再割り当て → ザキさんに写真リンク。その後、管理者が同意を取り消す', '取り消し後、ザキさんの取得にも、パートナーのシートにも写真リンクが残らない（消去またはマスク）', async () => {
+await step('C-6a', '管理者→施工パートナーA', '同意を記録して再割り当て → 施工パートナーAに写真リンク。その後、管理者が同意を取り消す', '取り消し後、施工パートナーAの取得にも、パートナーのシートにも写真リンクが残らない（消去またはマスク）', async () => {
   const URLX = 'https://drive.google.com/drive/folders/FAKEfolderXexampleOnly';
   assert.equal((await adm('adminSetConsent', X_REPLY, true)).result.ok, true);
   assert.equal((await adm('adminAssign', X, PTN_A, '', '要', '')).result.photoShared, true);
@@ -687,9 +687,9 @@ await step('C-6a', '管理者→ザキ', '同意を記録して再割り当て �
   assert.equal((await adm('adminSetConsent', X_REPLY, false)).result.consent, false);
   assert.equal(String(masterRow(X)['顧客同意(共有)']), '');
   const got = (await zk('getMyCase', X)).result.photoFolderUrl, sh = partnerCases('a').find((r) => r['案件番号'] === X)['写真フォルダURL'];
-  assert.ok(!got && !sh, `取り消し後も、ザキさんの取得=「${got}」、パートナーのシート=「${sh}」のまま`);
+  assert.ok(!got && !sh, `取り消し後も、施工パートナーAの取得=「${got}」、パートナーのシート=「${sh}」のまま`);
 }, { finding: true, pending: true });
-await step('C-6b', '管理者→ザキ', '同意取り消しのあと、管理者が再割り当てすると写真リンクが消えるか（回避策の確認）', '再割り当てでパートナーのシートの写真リンクが空になる', async () => {
+await step('C-6b', '管理者→施工パートナーA', '同意取り消しのあと、管理者が再割り当てすると写真リンクが消えるか（回避策の確認）', '再割り当てでパートナーのシートの写真リンクが空になる', async () => {
   assert.equal((await adm('adminAssign', X, PTN_A, '', '要', '')).result.ok, true);
   assert.equal(partnerCases('a').find((r) => r['案件番号'] === X)['写真フォルダURL'], '');
   assert.equal((await zk('getMyCase', X)).result.photoFolderUrl, '');
@@ -726,7 +726,7 @@ await step('C-3d', '管理者(RPC)', '報酬の二重作成', '2回目は拒否�
   return `1行のみ。2回目は「${b.result.message}」。報酬 = 成約金額 520,000円 × ${rate} = ${Math.round(Number(masterRow(X)['成約金額']) * rate)}円（設定どおり）`;
 });
 
-await step('C-8a', 'ザキ(RPC)', '完了報告・終了した案件を、パートナーが訂正する', '拒否される', async () => {
+await step('C-8a', 'パートナーA(RPC)', '完了報告・終了した案件を、パートナーが訂正する', '拒否される', async () => {
   for (const [fn, a] of [['submitQuote', [caseNo, 1, '']], ['updateProgress', [caseNo, '工事中', '訂正']], ['markComplete', [caseNo, '', '訂正']], ['answerFeasibility', [caseNo, '対応不可', '訂正']], ['setSchedule', [caseNo, jst(30), '', '']]]) { const r = await zk(fn, ...a); assert.equal(r.ok, false, fn); }
   return '見積・進捗・完了・回答・日程の訂正はすべて拒否（管理者へ連絡＝報告のみ可）';
 });
@@ -771,11 +771,11 @@ await step('C-9e', '(コード)', '成約→完了→報酬の整合：完了は
 });
 
 // ============================ 画面の最終確認（別ブラウザで再読み込み → 最終状態） ============================
-await step('Z-1', '管理者(PC)／ザキ(iPhone)', '最後に双方を再読み込みして、同じ最終状態か', '管理者: 施工完了＋報酬あり。ザキ: 完了報告済み（終了扱い）', async () => {
+await step('Z-1', '管理者(PC)／パートナーA(iPhone)', '最後に双方を再読み込みして、同じ最終状態か', '管理者: 施工完了＋報酬あり。施工パートナーA: 完了報告済み（終了扱い）', async () => {
   await adminOpen('cases'); const c = await page.admin.locator('.card', { hasText: caseNo }).first().innerText(); assert.match(c, /施工完了/);
   await shot('admin', 'final-cases');
-  await toCase(); assert.match(await bodyText(page.zaki), /この案件は終了しました|完了報告済み/);
-  return '管理者=施工完了／ザキ=終了表示。両者の最終状態が、同じサーバー上のデータから一致';
+  await toCase(); assert.match(await bodyText(page.partnerA), /この案件は終了しました|完了報告済み/);
+  return '管理者=施工完了／施工パートナーA=終了表示。両者の最終状態が、同じサーバー上のデータから一致';
 });
 await step('Z-2', '(全ブラウザ)', 'ブラウザの JavaScript エラー', 'ページ内の未処理エラーなし', async () => { assert.deepEqual(consoleErrors, []); return 'なし'; });
 
@@ -784,7 +784,7 @@ const esc = (s) => String(s).replace(/\|/g, '＼|').replace(/\n/g, ' ');
 const mark = (r) => (r.pass ? 'PASS' : r.finding ? (r.pending ? 'FAIL（アプリ側の不具合・管理側の修正待ち）' : 'FAIL（アプリ側の不具合）') : 'FAIL（検証側）');
 const harnessFail = rows.filter((r) => !r.pass && !r.finding), findings = rows.filter((r) => !r.pass && r.finding), passed = rows.filter((r) => r.pass);
 const md = [];
-md.push('# 共有データの検証結果（管理者・ザキさん・別会社・部外者／別ブラウザ・別利用者）');
+md.push('# 共有データの検証結果（管理者・施工パートナーA・別会社・部外者／別ブラウザ・別利用者）');
 md.push('');
 md.push(`実行日時：${new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })}（JST）／サーバー：${BASE}（検証用・架空データ）`);
 md.push('');
@@ -792,7 +792,7 @@ md.push('## 何をどう検証したか');
 md.push('- 本物の Apps Script（管理用：Code／Review／Sales／Ai／AdminApp、パートナー用：PartnerApp＝会社ごとに別プロジェクト・別シート）を、Node の vm 上で、1つの共有メモリ上のスプレッドシート置き場に対して実行。');
 md.push('- 画面は本物の `admin.html`／`partner.html`。`google.script.run` を、`/rpc/admin`・`/rpc/partner/(a|b)` へPOSTする差し替えにしただけ。サーバーは「末尾が _ でない関数」だけを呼べる（Apps Script と同じ規則）。');
 md.push('- 呼び出しごとに `Session.getActiveUser().getEmail()` を、HttpOnlyクッキーのセッションの利用者に設定（同期処理。同時アクセスの取り違えも確認）。');
-md.push('- ブラウザは別コンテキスト：管理者＝PC 1366x900（スクリーンショットは倍密度）／ザキさん＝iPhone 13／別会社＝Pixel 7（クッキー・localStorage は共有されない）。');
+md.push('- ブラウザは別コンテキスト：管理者＝PC 1366x900（スクリーンショットは倍密度）／施工パートナーA＝iPhone 13／別会社＝Pixel 7（クッキー・localStorage は共有されない）。');
 md.push('- すべて架空データ（example.com、555/0505555 の番号）。実在の会社・個人は使っていない。');
 md.push('');
 md.push(`## 結果の要約：全 ${rows.length} 項目 → PASS ${passed.length}／FAIL（検証側）${harnessFail.length}／FAIL（アプリ側の不具合）${findings.length}`);
@@ -805,10 +805,10 @@ md.push('## アプリ側で見つかった問題（このハーネスでは直�
 if (!findings.length) md.push('なし'); else findings.forEach((r) => md.push(`- 手順 ${r.id}：${r.action}\n  - ${r.observed.replace(/^NG: /, '')}`));
 md.push('');
 md.push('## 確認できたこと（共有・隔離）');
-md.push('- 管理者の操作（案件作成・割り当て・同意・取り込み・成約・報酬）と、ザキさんの操作（回答・現地確認日・見積・日程・進捗・完了）が、別ブラウザ・別利用者のあいだで、サーバー上の同じ案件データを通して反映された。ブラウザ側のストレージには案件データは無い。');
+md.push('- 管理者の操作（案件作成・割り当て・同意・取り込み・成約・報酬）と、施工パートナーAの操作（回答・現地確認日・見積・日程・進捗・完了）が、別ブラウザ・別利用者のあいだで、サーバー上の同じ案件データを通して反映された。ブラウザ側のストレージには案件データは無い。');
 md.push('- 同意前は限定情報だけ（エリア・工種・建物・伏字済みの内容）。氏名・電話・メール・番地以下・会社名は、画面にも戻り値にも出ない。同意後も、これらはパートナーのアプリには出ない設計（連絡先は管理者が引き継ぎカードで人の手で渡す）。同意後は写真フォルダのリンクだけが追加される。');
 md.push('- 別会社（パートナーB）は、Aの案件を一覧・取得・操作できない（別シート・別プロジェクト・本人確認の三重）。');
-md.push('- ザキさん・部外者・未ログインは、管理用の全関数・営業先・返信・AI・キューに触れない。非公開関数（末尾 _）も呼べない。');
+md.push('- 施工パートナーA・部外者・未ログインは、管理用の全関数・営業先・返信・AI・キューに触れない。非公開関数（末尾 _）も呼べない。');
 md.push('- 完了報告後・終了状態の案件は、パートナーから変更できない。数式として解釈される入力（=HYPERLINK…）は文字列として保存される。');
 md.push('');
 md.push('## この検証では証明できないこと（正直な範囲）');

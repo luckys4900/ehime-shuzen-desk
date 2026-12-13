@@ -1,5 +1,5 @@
 // 体験版（dist-demo/admin）を、ブラウザで一通り操作して確かめる。使い方：NODE_PATH=$(npm root -g) node scripts/demo-e2e.mjs
-//   発見 → 精査 → 文面タブ → 一括承認 → フォーム「送信した」→ 電話の結果 → 模擬返信 → 案件 → パートナーに割り当て → ザキさん視点（回答・現調日・見積・日程・進捗・完了）
+//   発見 → 精査 → 文面タブ → 一括承認 → フォーム「送信した」→ 電話の結果 → 模擬返信 → 案件 → パートナーに割り当て → 施工パートナー視点（回答・現調日・見積・日程・進捗・完了）
 //   → 管理に戻って取り込み → 成約 → 施工完了 → 報酬の作成・請求・入金。画面ごとに 390px と 1440px で撮影し、フローごとにクリック数を数える。
 //   ネットワーク：file:// 以外のリクエストが0件であることを確かめる。
 import { createRequire } from 'node:module';
@@ -126,9 +126,9 @@ async function walk(vp, size) {
   await click(kcard.locator('button').filter({ hasText: '施工パートナーに割り当てる' }), '割り当てる'); await shot('assign-sheet'); await A.locator('.sheet textarea').fill('外壁の塗装と屋根の雨漏りの点検（戸建て）');       // 問い合わせの文面ではなく、工事内容を書く
   await click(sheetBtn('割り当てる').last(), '割り当てる確定'); await toast(/割り当てました/); await shot('cases-assigned'); });
 
-  // ---- ザキさん視点 ----
-  flow = '8 パートナー（ザキさん視点）';
-  await click(page.locator('#v-partner'), 'ザキさん視点'); await P.locator('.card.tap').first().waitFor(); await shot('partner-list');
+  // ---- 施工パートナー視点 ----
+  flow = '8 パートナー（施工パートナー視点）';
+  await click(page.locator('#v-partner'), '施工パートナー視点'); await P.locator('.card.tap').first().waitFor(); await shot('partner-list');
   assert.match(await P.locator('#main').innerText(), /MAS-/);
   await click(P.locator('.card.tap').filter({ hasText: 'MAS-' }).first(), '案件');       // あらかじめ割り当て済みのデモ案件（MAT-…）とは別の、いま割り当てた案件 await P.locator('button.btn').first().waitFor(); await shot('partner-case');
   const ptext = await P.locator('#main').innerText(); for (const secret of ['練習不動産管理', 'info@co10', '山田', '架空管理']) assert.ok(!ptext.includes(secret), '漏れ：' + secret);
@@ -171,6 +171,14 @@ async function walk(vp, size) {
   { const bt = await body(A); assert.match(bt, /営業の流れ（件数）/); assert.match(bt, /評価台帳 \d+社/); assert.match(bt, /送付可能（今）\s*\d+ \/ \d+/); assert.ok(!bt.includes('架空塗装工業'), '施工パートナー候補が、顧客の営業先に出ています'); await shot('funnel'); }
   await A.locator('button.card.block').filter({ hasText: 'サンプル建物管理有限会社' }).first().click(); await A.locator('summary').filter({ hasText: '順位変更の記録' }).first().click();
   { const bt = await body(A); assert.match(bt, /変更前の1位：架空管理株式会社/); assert.match(bt, /変更後の1位：サンプル建物管理有限会社/); assert.match(bt, /規約確認済み/); await shot('rank-compare'); }
+  // 規約確認：5つの状態（確認済み・規約ページなし・制限あり・取得できず・未確認）が漏れなく見える。規約ページなしは、人の確認の記録で承認できるようになる
+  { await click(nav('その他'), 'その他'); await click(btn(A, '営業先一覧'), '営業先一覧'); await A.locator('button.card.block').first().waitFor(); assert.match(await body(A), /規約確認：確認済み \d+／規約ページなし \d+（人の確認済み 0）／制限あり 1／取得できず 1／未確認 1/);
+    const open1 = async (nm) => { await A.locator('button.card.block').filter({ hasText: nm }).first().click(); await A.locator('[role=tab]').first().waitFor(); };
+    await open1('ダミー商業施設管理株式会社'); assert.match(await body(A), /規約確認：\s*制限あり（会員向けページに、営業連絡を禁じる記載（架空））/);
+    await click(nav('その他'), 'その他'); await click(btn(A, '営業先一覧'), '営業先一覧'); await open1('空想施設サービス株式会社');
+    assert.match(await body(A), /規約確認：\s*規約ページなし（確認した範囲）/); assert.equal(await A.getByRole('button', { name: /の文面を承認$/ }).first().isDisabled().catch(() => false), false);
+    await A.getByRole('button', { name: '規約ページなしを確認（人が画面で確認）' }).click(); await A.locator('.sheet button').filter({ hasText: '確認した' }).click(); await A.getByText('記録しました').first().waitFor({ timeout: 5000 }); await page.waitForTimeout(400);
+    assert.match(await body(A), /人が確認済み/); assert.equal(await A.getByRole('button', { name: '規約ページなしを確認（人が画面で確認）' }).count(), 0); await shot('terms-confirmed'); }
   await click(nav('その他'), 'その他'); await click(btn(A, '施工パートナー連携'), '連携'); await A.locator('summary').filter({ hasText: '施工パートナー候補' }).first().click();
   { const bt = await body(A); assert.match(bt, /架空塗装工業株式会社/); assert.match(bt, /仮想設備サービス株式会社/); }
   // 選んだチャネルのタブは、保存・承認のあとの再描画でも変わらない（勝手に別のタブへ移らない）
@@ -205,12 +213,12 @@ await walk('1440', { width: 1440, height: 900 });
   const p0 = await ctx0.newPage(); const e0 = []; p0.on('pageerror', (e) => e0.push(e.message)); await p0.goto(URL_PARTNER); await p0.locator('.card.tap').first().waitFor({ timeout: 8000 });
   const tx = await p0.locator('#main').innerText(); assert.match(tx, /MAT-20261205-001/); assert.ok(!/まだ割り当てられた案件はありません|シート「/.test(tx)); assert.match(tx, /回答/);
   const sh0 = 'standalone-fresh-partner.png'; await p0.screenshot({ path: join(SHOTS, sh0) }); report.shots.push(sh0); assert.deepEqual(e0, []);
-  // ザキさん視点（管理画面の切り替え）も、新しい状態で案件がある
+  // 施工パートナー視点（管理画面の切り替え）も、新しい状態で案件がある
   const ctx1 = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ja-JP' }); const a0 = await ctx1.newPage(); await a0.goto(URL_ADMIN); await a0.waitForTimeout(600);
   await a0.locator('#v-partner').click(); const pf = a0.frameLocator('#f-partner'); await pf.locator('.card.tap').first().waitFor({ timeout: 8000 }); assert.match(await pf.locator('#main').innerText(), /MAT-20261205-001/); await ctx1.close();
   await ctx0.close(); report.freshStandaloneSeeded = true;
 }
-// ---- パートナー（ザキさん）を iPhone の設定（タッチ・iOSのUA）で：単独のパートナーページで、各操作のタップ数と画面の移り変わりを数える ----
+// ---- パートナー（施工パートナーA）を iPhone の設定（タッチ・iOSのUA）で：単独のパートナーページで、各操作のタップ数と画面の移り変わりを数える ----
 {
   const { devices } = require('playwright');
   const ctx = await browser.newContext({ ...devices['iPhone 13'], locale: 'ja-JP' });

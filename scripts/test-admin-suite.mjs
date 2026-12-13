@@ -8,12 +8,13 @@ import { makeAdminEnv, PARTNER_SHEET } from './lib/gas-env.mjs';
 const SRC = (p) => readFileSync(new URL('../backend/google-apps-script/' + p, import.meta.url), 'utf8');
 
 const SCORE_CSV_HEAD = '法人ID,法人名,業種,市町,ゲート,修繕需要との適合性,継続発注の可能性,施工能力との一致,需要仮説の根拠,営業経路の明確さ,提案内容の差別化,合計,優先順位,営業する理由,需要仮説,根拠URL,確認日,確認済み事実,推測,未確定事項,推奨チャネル,推奨LP\n';
-const scoreCsv = () => SCORE_CSV_HEAD + [
+const scoreCsv = (terms = 'OK') => { const ls = (SCORE_CSV_HEAD + scoreRows().join('\n')).split('\n'); ls[0] += ',terms_check,terms_check_note'; return ls.map((l, i) => (i === 0 ? l : l + ',' + terms + ',')).join('\n'); };
+const scoreRows = () => [
   'C-0001,架空管理株式会社,賃貸管理会社,松山市,PASS,18,15,14,12,10,8,77,A,賃貸物件の修繕依頼が多い（架空）,繁忙期に外注先が足りない仮説,https://example.com/src1,2026-12-01,公式サイトに管理戸数の記載,担当者は総務課と推測,窓口の担当者名,email,/repair/kanri/',
   'C-0002,サンプル建物管理有限会社,施設管理会社,今治市,PASS,16,12,13,10,9,7,67,B,施設の小修繕が継続する（架空）,定期修繕の外注仮説,https://example.com/src2,2026-12-01,事業内容の記載,,フォームの有無,form,/repair/kanri/',
   'C-0003,テスト不動産株式会社,売買仲介会社,大洲市,確認待ち,10,8,9,6,5,5,43,C,理由（架空）,仮説,https://example.com/src3,2026-12-02,,,連絡先,phone,/sale-support/',
   'C-0004,不正な行株式会社,賃貸管理会社,松山市,PASS,1,1,1,1,1,1,abc,A,理由,仮説,https://example.com/x,2026-12-02,,,,email,/repair/kanri/'
-].join('\n');
+];
 const sc = (o = {}) => ({ 個別最適化: 14, 相手企業のメリット: 13, '事実・根拠の正確性': 14, '信頼感・自然さ': 13, 押し売り感の少なさ: 14, 返信・相談のしやすさ: 12, 簡潔さ: 10, ...o });
 const audits = () => JSON.stringify([
   { 法人ID: 'C-0001', channel: 'email', version: 1, subject: '修繕の相談窓口のご案内', body: 'ご担当者様\n\n賃貸物件の修繕の窓口として、ご案内を差し上げました。\n詳しくは {LP_URL} をご覧ください。', score_total: 90, scores: sc(), hard_fail: false, findings: [], status: '合格' },
@@ -144,7 +145,7 @@ export function runAdminTests(t0, assert) {
     const cands = x.J(x.env.adminBulkCandidates());
     const keys = cands.items.map((i) => i.cid + ':' + i.channel).sort();
     assert.deepEqual(keys, ['C-0001:email', 'C-0001:form', 'C-0001:phone', 'C-0002:form']);
-    assert.deepEqual(cands.skipped, { fail: 2, gate: 1, blocked: 0, done: 0, unaudited: 0, held: 0, sendBlock: 0 });     // C-0002 の email（不合格）・phone（機械点検で不合格）／C-0003（ゲート確認待ち）
+    assert.deepEqual(cands.skipped, { fail: 2, gate: 1, blocked: 0, done: 0, unaudited: 0, held: 0, sendBlock: 0, terms: 0 });     // C-0002 の email（不合格）・phone（機械点検で不合格）／C-0003（ゲート確認待ち）
     // 不合格・ゲート未通過を混ぜて要求しても、サーバーが拒否する
     const r = x.J(x.env.adminBulkApprove([{ cid: 'C-0001', channel: 'email' }, { cid: 'C-0002', channel: 'email' }, { cid: 'C-0003', channel: 'email' }, { cid: 'C-0002', channel: 'form' }, { cid: 'C-0099', channel: 'email' }, { cid: 'C-0001', channel: 'sms' }]));
     assert.equal(r.approved, 2); assert.equal(r.refused.length, 4);
@@ -287,7 +288,7 @@ export function runAdminTests(t0, assert) {
     x.mock.seedRow('案件', { 受付日時: '2026/12/10 10:00:00', 案件番号: 'MAS-20261210-001', サービス: '愛媛修繕デスク', サービス区分: 'repair_desk', 会社名: '架空管理株式会社', ご担当者名: '山田 架空', 電話番号: "'05555550123", メールアドレス: 'yamada@example.com', 物件エリア: '松山市', 物件住所: '愛媛県松山市架空町1-2-3 架空ビル', '物件・建物種別': '賃貸アパート', 相談内容: '外壁の塗装と雨漏りの補修、電話 05555550123 まで', 補足説明: '山田 架空まで連絡。yamada@example.com', 希望時期: '来月', 緊急度: '早め', 写真フォルダ: 'https://drive.example.com/folders/photoA', 営業段階: '案件相談', 法人ID: id });
     return 'MAS-20261210-001';
   };
-  const addPartner = (x, status = 'GREEN') => x.mock.seedRow('協力事業者', { 受付日時: '2026/12/01 10:00:00', 受付番号: 'PTN-20261201-001', '会社名・屋号': '架空施工サービス', ご担当者名: '架空 ザキ', 電話番号: '05555550000', メールアドレス: 'partner@example.com', 状態: status });
+  const addPartner = (x, status = 'GREEN') => x.mock.seedRow('協力事業者', { 受付日時: '2026/12/01 10:00:00', 受付番号: 'PTN-20261201-001', '会社名・屋号': '架空施工サービス', ご担当者名: '担当 架空', 電話番号: '05555550000', メールアドレス: 'partner@example.com', 状態: status });
   const setupPartner = (x) => { x.props.PARTNER_SHEETS = JSON.stringify({ 'partner@example.com': PARTNER_SHEET }); addPartner(x); };
   t('fees: unset FEE_RATE shows the message; amounts are validated; create / invoice / pay / reconcile / cancel are logged; stages follow', () => {
     const x = fresh({ noFee: true }); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x);
@@ -443,7 +444,7 @@ export function runAdminTests(t0, assert) {
     assert.equal(x.J(x.env.adminWon(no, 1100000, '2026/12/12', '二重に押された')).error, 'closed');               // 二重送信・上書きは直接できない
     assert.equal(x.J(x.env.adminQuote(no, 999999)).error, 'closed'); assert.equal(x.rowsOf('案件')[0]['見積金額'], 1200000);
     assert.equal(x.J(x.env.adminCompleted(no)).ok, true); assert.equal(x.J(x.env.adminLost(no, '取りやめ')).error, 'stage_order');
-    const f = x.J(x.env.adminFeeCreate(no)); assert.equal(f.ok, true); assert.equal(f.total, 121000); assert.equal(x.J(x.env.adminFeeCreate(no)).ok, false); assert.equal(x.rowsOf('報酬台帳').length, 1);
+    const f = x.J(x.env.adminFeeCreate(no)); assert.equal(f.ok, true); assert.equal(f.total, 84700); assert.equal(x.J(x.env.adminFeeCreate(no)).ok, false); assert.equal(x.rowsOf('報酬台帳').length, 1);
     assert.equal(x.J(x.env.adminQuote(no, 5)).error, 'closed'); assert.equal(x.J(x.env.adminWon(no, 5, '', 'ああああ')).error, 'closed');
   });
   t('adminCorrect: the only path to change a contracted/completed case; reason required; history records old/new/who/when/reason; the fee is recomputed (未請求) or flagged 要再計算 (請求済み)', () => {
@@ -452,12 +453,12 @@ export function runAdminTests(t0, assert) {
     assert.equal(x.J(x.env.adminCorrect(no, '氏名', 'x', '許可されない項目')).error, 'invalid');
     const r = x.J(x.env.adminCorrect(no, '成約金額', 1000000, '契約書の金額と違っていたため'));
     assert.equal(r.ok, true); assert.match(r.fee, /再計算しました/); assert.equal(x.rowsOf('案件')[0]['成約金額'], 1000000);
-    let row = x.rowsOf('報酬台帳')[0]; assert.equal(row['成約金額(税抜)'], 1000000); assert.equal(row['報酬額(税込)'], 110000); assert.equal(row['要再計算'], ''); assert.equal(x.rowsOf('報酬台帳').length, 1);
+    let row = x.rowsOf('報酬台帳')[0]; assert.equal(row['成約金額(税抜)'], 1000000); assert.equal(row['報酬額(税込)'], 77000); assert.equal(row['要再計算'], ''); assert.equal(x.rowsOf('報酬台帳').length, 1);
     const h = x.rowsOf('判断履歴').find((r2) => r2['項目'] === '訂正：成約金額'); assert.equal(h['変更前'], '1200000'); assert.equal(h['変更後'], '1000000'); assert.equal(h['変更者'], 'owner@example.com'); assert.equal(h['理由'], '契約書の金額と違っていたため'); assert.ok(h['日時']);
     assert.ok(x.rowsOf('判断履歴').some((r2) => r2['対象シート'] === '報酬台帳' && r2['項目'] === '再計算'));
     x.env.adminFeeInvoice(fee.id, '2026/12/20', '2027/01/31');
     const r2 = x.J(x.env.adminCorrect(no, '成約金額', 900000, '値引き合意の反映')); assert.match(r2.fee, /要再計算/);
-    row = x.rowsOf('報酬台帳')[0]; assert.equal(row['要再計算'], true); assert.equal(row['報酬額(税込)'], 110000); assert.match(row['メモ'], /【要再計算】/); assert.equal(x.J(x.env.adminFees()).items[0].recalc, true);
+    row = x.rowsOf('報酬台帳')[0]; assert.equal(row['要再計算'], true); assert.equal(row['報酬額(税込)'], 77000); assert.match(row['メモ'], /【要再計算】/); assert.equal(x.J(x.env.adminFees()).items[0].recalc, true);
     assert.equal(x.J(x.env.adminCorrect(no, '成約日', '2026/12/11', '契約日の記録ミスの訂正')).ok, true); assert.equal(x.J(x.env.adminCorrect(no, '完了日', '2026/13/01', '日付ミスの訂正')).ok, false);
     x.setUser('stranger@example.com'); assert.throws(() => x.env.adminCorrect(no, '成約金額', 1, 'x'), /権限/);
   });
@@ -550,7 +551,7 @@ export function runAdminTests(t0, assert) {
     assert.match(y.J(y.env.adminPullPartner()).details[0].error, /受付不可（失注）/);
   });
   t('p5 replay: a partner (even forged, status reopened, future 日時) completion report after 成約 never sets completed_at or the stage; it is recorded as パートナー完了報告日, the card flags it, only adminCompleted completes, fees need that', () => {
-    const x = fresh(); x.env.adminSaveFee('0.10', '0.10', 'floor'); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x); x.env.adminAssign(no, 'PTN-20261201-001', '', '不要', '');
+    const x = fresh(); x.env.adminSaveFee('0.07', '0.10', 'floor'); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x); x.env.adminAssign(no, 'PTN-20261201-001', '', '不要', '');
     x.env.adminQuote(no, 1000000); x.env.adminWon(no, 1000000, '2026/12/12');
     x.mock.book(PARTNER_SHEET).rows['担当案件'][0][x.env.P_CASE_HEADERS.indexOf('状態')] = '回答待ち';
     partnerRow(x, { 回答ID: 'ANS-P5-0001', 案件番号: no, 種別: '見積', 値: '1', 金額: 1, 日時: '2099/01/01 00:00:00' });
@@ -724,6 +725,34 @@ export function runAdminTests(t0, assert) {
     assert.equal(z.J(z.env.adminCases()).items.length, 0); assert.equal(z.J(z.env.adminAssign(n3, 'PTN-20261201-001', '', '要', '外壁')).error, 'case_hold');
     x.setUser('stranger@example.com'); assert.throws(() => x.env.adminSetCaseCheck(no, '請求先確認', false), /権限/);
   });
+  t('P5-7 規約確認 (terms_check): OK approvable; RESTRICTED / FETCH_FAILED / empty never; NO_TERMS_PAGE only after the owner records 「規約ページなしを確認」 (who/when); single and bulk; detail shows label + note; funnel counts; backward compatible', () => {
+    const csvWith = (codes) => { const ls = scoreCsv('').split('\n'); return ls.map((l, i) => (i === 0 ? l : l.replace(/,,$/, ',' + (codes[i - 1] || '') + (codes[i - 1] === 'RESTRICTED' ? ',ログインが必要で、営業連絡の禁止の記載あり（架空）' : codes[i - 1] ? ',確認した範囲（架空）' : ',')))).join('\n'); };
+    const x = fresh(); x.J(x.env.adminImportScores(csvWith(['OK', 'RESTRICTED', 'NO_TERMS_PAGE']))); x.J(x.env.adminImportAudits(audits()));
+    assert.equal(x.J(x.env.adminApprove('C-0001', 'email')).ok, true);                                                                              // OK
+    const rs = x.J(x.env.adminApprove('C-0002', 'form')); assert.equal(rs.ok, false); assert.match(rs.message, /規約に制限があります（ログインが必要/);      // RESTRICTED
+    const np = x.J(x.env.adminApprove('C-0003', 'email')); assert.equal(np.ok, false);                                                              // C-0003 はゲート確認待ち：先に別の理由で止まる。規約の確認で試す会社は下で作る
+    const y = fresh(); const lines = scoreCsv('').split('\n'); lines[3] = lines[3].replace('確認待ち', 'PASS'); y.J(y.env.adminImportScores(lines.map((l, i) => (i === 0 ? l : l.replace(/,,$/, ',' + ['OK', 'FETCH_FAILED', 'NO_TERMS_PAGE'][i - 1] + ',確認した範囲（架空）'))).slice(0, 4).join('\n'))); y.J(y.env.adminImportAudits(audits()));
+    const cand = () => y.J(y.env.adminBulkCandidates());
+    assert.equal(y.J(y.env.adminApprove('C-0002', 'form')).ok, false); assert.match(y.J(y.env.adminApprove('C-0002', 'form')).message, /取得できませんでした/);                    // FETCH_FAILED
+    let a3 = y.J(y.env.adminApprove('C-0003', 'email')); assert.equal(a3.ok, false); assert.match(a3.message, /規約ページなしを確認（人が画面で確認）/);                                    // NO_TERMS_PAGE（未確認）
+    assert.ok(!cand().items.some((i) => i.cid === 'C-0002' || i.cid === 'C-0003')); assert.ok(cand().skipped.terms >= 2); assert.equal(y.J(y.env.adminBulkApprove([{ cid: 'C-0002', channel: 'form' }, { cid: 'C-0003', channel: 'email' }])).approved, 0);
+    const card = y.J(y.env.adminProspectCard('C-0003')).card; assert.equal(card.terms.code, 'NO_TERMS_PAGE'); assert.equal(card.terms.confirmed, false); assert.match(card.terms.label, /規約ページなし（確認した範囲）/); assert.equal(card.terms.note, '確認した範囲（架空）');
+    assert.equal(y.J(y.env.adminConfirmNoTerms('C-0002')).error, 'not_needed');                                                                      // 対象でない会社には記録できない
+    const cf = y.J(y.env.adminConfirmNoTerms('C-0003')); assert.equal(cf.ok, true); assert.match(cf.confirmedAt, /owner@example\.com$/);
+    assert.ok(y.rowsOf('判断履歴').some((h) => h['項目'] === '規約ページなしを確認' && h['対象ID'] === 'C-0003' && /owner@example\.com/.test(h['変更後'])));
+    assert.equal(y.J(y.env.adminProspectCard('C-0003')).card.terms.confirmed, true); assert.ok(cand().items.some((i) => i.cid === 'C-0003' && i.channel === 'email'));
+    assert.equal(y.J(y.env.adminApprove('C-0003', 'email')).ok, true);                                                                              // 確認の記録のあとは承認できる
+    const fnn = y.J(y.env.adminProspects()).funnel.companies.terms; assert.deepEqual({ ...fnn }, { ok: 1, noPage: 1, noPageConfirmed: 1, restricted: 0, failed: 1, none: 0 });
+    // 空（未実施）は承認できない。send_block などの既存の規則は、そのまま
+    const z = fresh(); z.J(z.env.adminImportScores(scoreCsv(''))); z.J(z.env.adminImportAudits(audits())); const em = z.J(z.env.adminApprove('C-0001', 'email')); assert.equal(em.ok, false); assert.match(em.message, /規約確認が未実施/); assert.equal(z.J(z.env.adminProspectCard('C-0001')).card.terms.label, '未確認');
+    assert.equal(z.J(z.env.adminProspects()).funnel.companies.terms.none, 3);
+    const w = fresh(); w.J(w.env.adminImportScores(scoreCsv('OK'))); const it = JSON.parse(audits()).slice(0, 1); it[0].send_block = '規約未確認'; w.J(w.env.adminImportAudits(JSON.stringify(it))); assert.match(w.J(w.env.adminApprove('C-0001', 'email')).message, /規約未確認/);
+    const v = fresh(); v.J(v.env.adminImportScores(scoreCsv('NO_TERMS_PAGE')));                                                                      // 文面の項目に terms_check がある場合は、文面側の値が優先される（OK なら承認できる）
+    const itm = JSON.parse(audits()).slice(0, 1); itm[0].terms_check = 'OK'; itm[0].terms_check_note = '文面の確認で制限なし'; v.J(v.env.adminImportAudits(JSON.stringify(itm))); assert.equal(v.J(v.env.adminApprove('C-0001', 'email')).ok, true);
+    const bad = fresh(); const r2 = bad.J(bad.env.adminImportScores(scoreCsv('maybe'))); assert.equal(r2.evaluated, 0); assert.match(r2.rejected[0].reason, /terms_check/);
+    const itb = JSON.parse(audits()).slice(0, 1); itb[0].terms_check = 'XX'; assert.equal(bad.J(bad.env.adminImportAudits(JSON.stringify(itb))).rejected.length, 1);
+    const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8'); for (const s of ['規約確認：', '規約ページなしを確認（人が画面で確認）']) assert.ok(html.includes(s), s);
+  });
   t('M3 the partner sheet gets only allowlisted, masked text before consent: unreadable 物件エリア is left EMPTY; phone with ー, kanji-numeral addresses, LINE IDs and 様／様方 names are masked', () => {
     const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); setupPartner(x);
     x.mock.seedRow('案件', { 案件番号: 'MAS-20261210-001', 会社名: '架空管理株式会社', ご担当者名: '山田 架空', 電話番号: "'05555550123", 物件住所: '', 物件エリア: '山田様方 0901234567 の裏手', 相談内容: '入居者の鈴木花子様（携帯 ０９０ー１２３４ー５６７８）宅、松山市架空町三丁目五番地十号。LINE ID: suzuki_hanako88 まで', 補足説明: '田中太郎様へ連絡。電話は090―1234―5678', 写真フォルダ: 'https://drive.example.com/folders/photoA', 営業段階: '案件相談', 法人ID: 'C-0001' });
@@ -806,13 +835,13 @@ export function runAdminTests(t0, assert) {
     const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8'); assert.ok(html.includes('工事内容を入れてください（空のままでは割り当てられません）'));
   });
   t('UX-5 要再計算: 差額の調整を記録 updates the fee card (new amounts, 差異 for a paid fee), clears 要再計算, needs a reason, keeps the history', () => {
-    const x = fresh(); x.env.adminSaveFee('0.10', '0.10', 'floor'); const no = wonCase(x); x.env.adminCompleted(no); x.env.adminFeeCreate(no); x.env.adminFeeInvoice('F-0001', '2026/12/13', ''); x.env.adminFeePay('F-0001', '2026/12/14', 132000);
+    const x = fresh(); x.env.adminSaveFee('0.07', '0.10', 'floor'); const no = wonCase(x); x.env.adminCompleted(no); x.env.adminFeeCreate(no); x.env.adminFeeInvoice('F-0001', '2026/12/13', ''); x.env.adminFeePay('F-0001', '2026/12/14', 92400);
     assert.equal(x.J(x.env.adminCorrect(no, '成約金額', 1000000, '値引きの合意があったため', undefined)).ok, true);
-    let f = x.J(x.env.adminFees()).items[0]; assert.equal(f.recalc, true); assert.equal(f.state, '入金済'); assert.equal(f.newAmount, 1000000); assert.equal(f.newTotal, 110000);
+    let f = x.J(x.env.adminFees()).items[0]; assert.equal(f.recalc, true); assert.equal(f.state, '入金済'); assert.equal(f.newAmount, 1000000); assert.equal(f.newTotal, 77000);
     assert.equal(x.J(x.env.adminFeeAdjust('F-0001', 'あ')).ok, false); assert.equal(x.J(x.env.adminFeeAdjust('F-0001', 'あ')).error, 'reason');
-    const r = x.J(x.env.adminFeeAdjust('F-0001', '成約金額の訂正に合わせて調整')); assert.equal(r.ok, true); assert.equal(r.oldTotal, 132000); assert.equal(r.newTotal, 110000); assert.equal(r.diff, 22000); assert.equal(r.state, '差異あり');
-    f = x.J(x.env.adminFees()).items[0]; assert.equal(f.recalc, false); assert.equal(f.amount, 1000000); assert.equal(f.total, 110000); assert.equal(f.diff, 22000); assert.equal(f.state, '差異あり'); assert.match(f.memo, /差額の調整/);
-    assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === '差額の調整' && /132000/.test(h['変更前']) && /110000/.test(h['変更後']))); assert.equal(x.J(x.env.adminFeeAdjust('F-0001', '二度目の調整です')).error, 'not_needed');
+    const r = x.J(x.env.adminFeeAdjust('F-0001', '成約金額の訂正に合わせて調整')); assert.equal(r.ok, true); assert.equal(r.oldTotal, 92400); assert.equal(r.newTotal, 77000); assert.equal(r.diff, 15400); assert.equal(r.state, '差異あり');
+    f = x.J(x.env.adminFees()).items[0]; assert.equal(f.recalc, false); assert.equal(f.amount, 1000000); assert.equal(f.total, 77000); assert.equal(f.diff, 15400); assert.equal(f.state, '差異あり'); assert.match(f.memo, /差額の調整/);
+    assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === '差額の調整' && /92400/.test(h['変更前']) && /77000/.test(h['変更後']))); assert.equal(x.J(x.env.adminFeeAdjust('F-0001', '二度目の調整です')).error, 'not_needed');
   });
   t('UX-6 plain Japanese: home / setup blockers have no program words in the main text (tech details are separate); partner sheets are added with a form (name, mail, URL or ID) and stored as JSON', () => {
     const x = fresh(); const st = x.J(x.env.adminSetupState()), home = x.J(x.env.adminHome());
@@ -886,7 +915,7 @@ export function runAdminTests(t0, assert) {
     const items = JSON.parse(audits()).slice(0, 4); items[0].send_block = '先方の受付条件の確認待ち'; items[2].send_block = '';
     const r = x.J(x.env.adminImportAudits(JSON.stringify(items))); assert.equal(r.added, 4);
     const a = x.rowsOf('文面監査'); assert.equal(a[0]['状態'], '合格'); assert.equal(a[0]['送付保留'], '先方の受付条件の確認待ち'); assert.equal(a[1]['送付保留'], '');
-    assert.ok(x.env.AUDIT_HEADERS.includes('送付保留') && x.env.AUDIT_HEADERS.at(-1) === '送付保留');
+    assert.ok(x.env.AUDIT_HEADERS.includes('送付保留') && x.env.AUDIT_HEADERS.at(-3) === '送付保留');
     const c = x.J(x.env.adminBulkCandidates()); assert.ok(!c.items.some((i) => i.cid === 'C-0001' && i.channel === 'email')); assert.ok(c.items.some((i) => i.cid === 'C-0001' && i.channel === 'form')); assert.equal(c.skipped.sendBlock, 1);
     const ap = x.J(x.env.adminApprove('C-0001', 'email')); assert.equal(ap.ok, false); assert.match(ap.message, /送付保留中です（先方の受付条件の確認待ち）/);
     assert.equal(x.J(x.env.adminBulkApprove([{ cid: 'C-0001', channel: 'email' }])).approved, 0);

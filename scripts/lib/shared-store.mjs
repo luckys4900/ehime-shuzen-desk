@@ -11,12 +11,12 @@ const read = (p) => readFileSync(new URL(p, root), 'utf8');
 
 export const USERS = {
   'admin@example.com': { label: '管理者（ADMIN）', role: 'admin' },
-  'zaki@example.com': { label: 'パートナーA：ザキさん（施工パートナー）', role: 'partner', deploy: 'a' },
+  'partner-a@example.com': { label: 'パートナーA（施工パートナー）', role: 'partner', deploy: 'a' },
   'other@example.com': { label: 'パートナーB：架空設備工業（別会社）', role: 'partner', deploy: 'b' },
   'stranger@example.com': { label: '部外者（権限なし）', role: 'none' },
 };
 export const PARTNER_SHEETS = { a: 'psheet-A-0000000001', b: 'psheet-B-0000000001' };
-export const PARTNER_EMAIL = { a: 'zaki@example.com', b: 'other@example.com' };
+export const PARTNER_EMAIL = { a: 'partner-a@example.com', b: 'other@example.com' };
 
 /** GAS の規則：google.script.run から呼べるのは、トップレベルで宣言された、末尾が _ でない関数だけ */
 export function publicNames(...sources) {
@@ -49,7 +49,7 @@ export function createWorld() {
   vm.runInThisContext(read('demo/seed.js'));
   A.setUser('demo-owner@example.com');          // seed.js は ADMIN_EMAILS=demo-owner で投入する（投入後に admin@example.com へ置き換える）
   globalThis.demoSeed(S, A.mock, { partnerSheetId: PARTNER_SHEETS.a, noPreassign: true });       // 検証では、デモ用の「あらかじめ割り当て済みの案件」は作らない（割り当ての操作そのものを確かめるため）
-  // 協力会社を2社にする：A＝ザキさん、B＝架空設備工業。会社ごとに別のPARTNERスプレッドシート
+  // 協力会社を2社にする：A＝施工パートナーA、B＝架空設備工業。会社ごとに別のPARTNERスプレッドシート
   const pb = A.mock.book('sheet1'), hd = pb.hdr['協力事業者'], col = (h) => hd.indexOf(h);
   const row = pb.rows['協力事業者'][0];
   row[col('メールアドレス')] = PARTNER_EMAIL.a;
