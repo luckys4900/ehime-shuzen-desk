@@ -101,6 +101,10 @@
   各ラウンドの監査（`audits[]`）には `blocked_by`（`事実不足` か空）も付きます。
 - 診断用：`QUEUE_TRACE=1` で、プロンプトと出力の全文を手元のログに残します（既定はOFF）。
 
+### 監査のみの依頼
+
+指示が「【監査のみ】」で始まる依頼（手動編集のあとの独立監査）は、修正（Sonnet）をせず、Opus の監査を1回だけ行います。文面は一切変えず、結果は `status: 完了`、`audits` は1ラウンド、`new_version` は付けません（管理画面側が現行の版に監査を反映します）。不合格のときは `fail_reason` と `next_action`（多くは `手動編集` か `事実を追加`、重大欠陥は `送付見送り`）を付け、直し直しはしません。
+
 ## 付録：コマンドと終了コード
 
 `python -m lead_engine queue run | status | preflight | verify-auth`

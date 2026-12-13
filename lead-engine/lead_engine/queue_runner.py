@@ -70,6 +70,7 @@ SCORE_MAX = {'個別最適化': 20, '相手企業のメリット': 20, '事実�
 PASS_SCORE = 85
 NEXT_ACTIONS = ('事実を追加', '指示を具体化', '手動編集', '送付見送り')                 # queue_import の next_action の取りうる値
 FAIL_REASON_MAX = 400
+AUDIT_ONLY_PREFIX = '【監査のみ】'                                  # 指示がこれで始まる依頼は、監査だけ行う（手動編集のあとの独立監査）
 VAGUE_INSTRUCTION_RE = re.compile(r'いい感じ|適当|よろしく|なんとか|良くして|よくして|直して$|直してください$')
 # 修正と監査の両方のプロンプトに同じものを入れる（食い違わせない）。この窓口が実際に提供することだけ。
 SAFE_MERITS = '\n'.join('- ' + x for x in (
@@ -463,7 +464,7 @@ def fact_quoted(body, subject, facts):
     return False
 
 
-def summarize_failure(audits, items, instruction, facts):
+def summarize_failure(audits, items, instruction, facts, audit_only=False):
     """最終ラウンドも不合格のときの、管理画面向けの日本語の要約。-> (fail_reason, next_action)。
     next_action は NEXT_ACTIONS のどれか：事実を追加／指示を具体化／手動編集／送付見送り。"""
     last = audits[-1]
@@ -484,7 +485,7 @@ def summarize_failure(audits, items, instruction, facts):
         act = '事実を追加'
     elif last['hard_fail'] or any(x['severity'] == 'Critical' for x in items):
         act = '送付見送り'
-    elif len(nfkc(instruction).strip()) < 15 or VAGUE_INSTRUCTION_RE.search(nfkc(instruction).strip()):
+    elif not audit_only and (len(nfkc(instruction).strip()) < 15 or VAGUE_INSTRUCTION_RE.search(nfkc(instruction).strip())):
         act = '指示を具体化'
     else:
         act = '手動編集'
@@ -918,7 +919,28 @@ class Runner:
             return val, meta
         raise ItemError(f'{kind}: {last}')
 
+    def process_audit_only(self, it):
+        """【監査のみ】：文面は一切直さない。Opus の監査を1回だけ行い、新しい版は付けない（new_version=None。GAS側が現行の版に監査を反映する）。"""
+        iid, ch = it['依頼ID'], it.get('channel', 'email')
+        facts, instr = it.get('facts') or [], str(it.get('instruction') or '')
+        subject, body = str(it.get('subject') or ''), str(it.get('body') or '')
+        ftxt = facts_text(facts)
+        aprompt = fill(_template('audit.md'), CHANNEL=ch, FACTS=ftxt, SUBJECT=subject, BODY=body.replace('<<<', '＜＜＜'), BANNED='、'.join(OUTREACH_BANNED), SAFE_MERITS=SAFE_MERITS)
+        au, _ = self.llm_json(it, 'audit', aprompt, self.cfg.audit_model, ('scores',), lambda o: (parse_audit(o), []))
+        rec = dict(round=1, model=self.cfg.audit_model, score_total=au['total'], scores=au['scores'], hard_fail=au['hard_fail'], findings=au['findings'],
+                   blocked_by=au['blocked_by'], status='合格' if au['passed'] else '不合格')
+        self.log('round', item=iid, round=1, audit_only=True, score=au['total'], passed=au['passed'], hard_fail=au['hard_fail'], blocked_by=au['blocked_by'], scores=au['scores'],
+                 findings=au['findings'], changes=[], fact_quoted=fact_quoted(body, subject, facts), subject=subject, body=body)
+        res = dict(依頼ID=iid, lease_id=it['lease_id'], 対象version=it.get('対象version'), status='完了', new_version=None, audits=[rec], error='', fail_reason='', next_action='',
+                   usage=dict(rounds=1, note=METHOD_JA + '：監査のみ（文面は変更していません）'))
+        if not au['passed']:
+            res['fail_reason'], res['next_action'] = summarize_failure([rec], au['items'], '', facts, audit_only=True)
+            self.log('fail_summary', item=iid, fail_reason=res['fail_reason'], next_action=res['next_action'])
+        return res
+
     def process_item(self, it):
+        if str(it.get('instruction') or '').lstrip().startswith(AUDIT_ONLY_PREFIX):
+            return self.process_audit_only(it)
         iid, ch = it['依頼ID'], it.get('channel', 'email')
         facts, instr = it.get('facts') or [], str(it.get('instruction') or '')
         ftxt = facts_text(facts)

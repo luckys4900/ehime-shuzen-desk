@@ -548,6 +548,58 @@ class TestRunner(QBase):
         rev2 = [c for c in self.claude_calls() if 'prompt' in c and c['model'] == 'sonnet'][1]['prompt']
         self.assertIn('blocked_by: 事実不足', rev2)
 
+    def seed_audit_only(self, body='架空管理株式会社 ご担当者様\n\n愛媛修繕デスクです。修繕のご相談の窓口をご案内します。\n'):
+        self.stub.seed('A1', '架空管理株式会社', 'email', '手で直した件名', body, [FACT], qr.AUDIT_ONLY_PREFIX + '文面は直さず、監査だけをお願いします')
+        return body
+
+    def test_audit_only_passes_without_revise_and_keeps_text(self):
+        body = self.seed_audit_only()
+        self.scenario({'sonnet': [{'result': GOOD_REV}], 'opus': [{'result': PASS_AUDIT}]})
+        (code, s), _ = self.run_all()
+        self.assertEqual(code, 0)
+        calls = [c for c in self.claude_calls() if 'model' in c]
+        self.assertEqual([c['model'] for c in calls], ['opus'])                          # 修正（sonnet）は呼ばない。監査は1回だけ
+        self.assertIn('手で直した件名', calls[0]['prompt'])
+        self.assertIn(body.strip(), calls[0]['prompt'])
+        res = self.stub.items['A1']['result']
+        self.assertEqual(self.stub.states(), {'A1': '完了'})
+        self.assertEqual(res['status'], '完了')
+        self.assertIsNone(res['new_version'])                                            # 文面は一切変えない（新しい版を付けない）
+        self.assertEqual([a['round'] for a in res['audits']], [1])
+        self.assertEqual(res['audits'][0]['status'], '合格')
+        self.assertEqual((res['fail_reason'], res['next_action']), ('', ''))
+
+    def test_audit_only_fail_has_summary_and_no_loop(self):
+        self.seed_audit_only()
+        self.scenario({'sonnet': [{'result': GOOD_REV}], 'opus': [{'result': FAIL_AUDIT}]})
+        self.run_all()
+        calls = [c for c in self.claude_calls() if 'model' in c]
+        self.assertEqual([c['model'] for c in calls], ['opus'])                          # 不合格でも再修正しない
+        res = self.stub.items['A1']['result']
+        self.assertEqual(len(res['audits']), 1)
+        self.assertEqual(res['audits'][0]['status'], '不合格')
+        self.assertIsNone(res['new_version'])
+        self.assertEqual(res['next_action'], '手動編集')
+        self.assertIn('主な指摘', res['fail_reason'])
+
+    def test_audit_only_blocked_by_facts_and_hard_fail(self):
+        self.seed_audit_only()
+        blocked = e2e.audit_json('low', findings=[dict(severity='Minor', item='個別最適化', problem='事実が無い', fix='事実が必要', blocked_by='事実不足')], blocked_by='事実不足')
+        self.scenario({'opus': [{'result': blocked}]})
+        self.run_all()
+        self.assertEqual(self.stub.items['A1']['result']['next_action'], '事実を追加')
+        self.stub.items.clear()
+        self.seed_audit_only()
+        self.scenario({'opus': [{'result': e2e.audit_json(hard=True, findings=[('Critical', '禁止表現')])}]})
+        self.run_all()
+        self.assertEqual(self.stub.items['A1']['result']['next_action'], '送付見送り')
+
+    def test_audit_only_prefix_only_at_start_and_other_items_unaffected(self):
+        self.stub.seed('N1', '架空管理株式会社', 'email', '件名', '本文です。', [FACT], '短くして。【監査のみ】とは書かないで')       # 先頭でなければ通常の修正
+        self.run_all()
+        self.assertEqual([c['model'] for c in self.claude_calls() if 'model' in c], ['sonnet', 'opus'])
+        self.assertIsNotNone(self.stub.items['N1']['result']['new_version'])
+
     def test_prompts_filled_consistently(self):
         self.seed(1)
         self.run_all()
