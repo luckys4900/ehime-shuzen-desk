@@ -189,11 +189,11 @@ for (const [from, to] of [['kanri/', 'repair/kanri/'], ['kaitori/', 'repair/kait
 
 // ---- 文言：2サイトそれぞれのヒーローと立ち位置、根拠のない表現・架空情報がないこと ----
 const COPY = {
-  repair: { url: REPAIR, h1: 'いまの施工会社はそのままで。', cta: '今ある1件を見積相談', minCtas: 5,
+  repair: { url: REPAIR, h1: 'いまの施工会社はそのままで。', cta: '具体的な案件を相談する', minCtas: 5,
     must: ['愛媛県の法人・事業者様向け', '建物修繕の相談窓口', '修繕案件を相談する', 'ご相談の流れ', 'もう一つの修繕相談窓口', '普段の工事は、いつもの施工会社へ。', '手が回らない時だけ、愛媛修繕デスクへ。', '御社のお取引先への営業', '必要な許可・資格を有する', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', '管理会社様', '買取再販事業者様', '店舗・施設運営者様'],
-    mustNot: ['残置物', '草刈り', '第二施工店', '施工窓口', 'ハウスクリーニング', '水栓', '換気扇'] },
-  sale: { url: SALE, h1: '売却前の現地対応を、1件から外注できます。', cta: '今ある1件を見積相談', minCtas: 6,
-    must: ['不動産会社向け｜売却前の現地対応・物件整備窓口', '今ある1件を見積相談', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', '1案件から', '既存業者との併用OK', '物件の所在地・写真・希望時期', '現地確認・状況整理', '完了確認', '写真報告', '書式サンプル｜実案件ではありません', 'いつもの業者は、そのままで大丈夫です。', '第二の手配先', '既存業者の置き換えではありません', 'ご相談例', '必要な許可を有する事業者'],
+    mustNot: ['残置物', '草刈り', '第二施工店', '施工窓口', 'ハウスクリーニング', '水栓', '換気扇', '小修繕も', '1件から', '写真で見積', '繁忙期も'] },
+  sale: { url: SALE, h1: '売却前の現地対応を、外注でご相談いただけます。', cta: '具体的な案件を相談する', minCtas: 6,
+    must: ['不動産会社向け｜売却前の現地対応・物件整備窓口', '具体的な案件を相談する', '写真で対応可否を確認', '案件を送った後に', '見積提出予定のご案内', '1案件から', '既存業者との併用OK', '物件の所在地・写真・希望時期', '現地確認・状況整理', '完了確認', '写真報告', '書式サンプル｜実案件ではありません', 'いつもの業者は、そのままで大丈夫です。', '第二の手配先', '既存業者の置き換えではありません', 'ご相談例', '必要な許可を有する事業者'],
     mustNot: ['第二施工店'] },
 };
 for (const [key, c] of Object.entries(COPY)) {
@@ -212,6 +212,13 @@ for (const [key, c] of Object.entries(COPY)) {
   const ctas = await page.locator('main a[href$="#form"], .site-footer__cta a[href$="#form"]').count();
   if (ctas < c.minCtas) fail(`${key}: CTA count to #form ${ctas}`); else ok(`${key}: CTAs to the form: ${ctas}`);
   if (await page.locator('a[href^="tel:"]').count()) fail(`${key}: phone link shown without a configured number`); else ok(`${key}: no phone CTA while phone is not configured`);
+}
+// 未確認の約束が、愛媛修繕デスクの全ページ（トップ・分岐3ページ）に残っていないこと
+for (const sub of ['', 'kanri/', 'kaitori/', 'shop/']) {
+  await page.goto(REPAIR + sub, { waitUntil: 'networkidle' });
+  const t = await page.evaluate(() => document.body.textContent.replace(/\s+/g, ' '));
+  const hit = ['小修繕も', '1件から', '写真で見積', '繁忙期も', '小修繕', '写真見積', '全域対応可能', '全域が対象'].filter((w) => t.includes(w));
+  if (hit.length) fail(`repair/${sub}: unconfirmed claim wording: ` + hit.join(',')); else ok(`repair/${sub}: no unconfirmed-claim wording`);
 }
 
 // ---- 案件相談フォーム（デモモード）：3ステップ・入力チェック・写真・下書き・計測 ----
@@ -400,7 +407,7 @@ if (!arg) {
   await p4.addInitScript(() => document.addEventListener('osd:track', (e) => window.__qaEv(e.detail.name + '|' + e.detail.params.site_type)));
   await p4.goto('http://localhost:4174/ehime-shuzen-desk/sale-support/', { waitUntil: 'networkidle' });
   const tel = await p4.evaluate(() => ({ n: document.querySelectorAll('a[href="tel:0899123456"]').length, sticky: [...document.querySelectorAll('.mobile-cta a')].map((a) => a.textContent.trim()).join('|'), two: document.querySelector('.mobile-cta').classList.contains('mobile-cta--two') }));
-  if (tel.n < 3 || tel.sticky !== '電話で相談|1件を見積相談' || !tel.two) fail('phone build: ' + JSON.stringify(tel)); else ok(`phone build: tel links shown (${tel.n}) incl. sticky 電話で相談`);
+  if (tel.n < 3 || tel.sticky !== '電話で相談|案件を相談する' || !tel.two) fail('phone build: ' + JSON.stringify(tel)); else ok(`phone build: tel links shown (${tel.n}) incl. sticky 電話で相談`);
   await p4.evaluate(() => document.addEventListener('click', (e) => { if (e.target.closest('a[href^="tel:"]')) e.preventDefault(); }));
   await p4.click('.mobile-cta a[href^="tel:"]');
   if (!ev4.includes('phone_click|sale_support')) fail('phone_click not fired ' + ev4); else ok('event fired with site_type=sale_support: phone_click');

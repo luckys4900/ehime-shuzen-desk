@@ -1298,10 +1298,19 @@ function caseCardDialogText_(res) { return res && res.ok ? res.text + (res.inter
 function truthy_(v) { return v === true || /^(true|yes|y|はい|済|取得済|同意|○|〇|1)$/i.test(String(v === undefined || v === null ? '' : v).trim()); }
 function emailOf_(s) { var m = /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/.exec(String(s || '')); return m ? m[0].toLowerCase() : ''; }
 function domainOf_(addr) { var i = String(addr).indexOf('@'); return i < 0 ? '' : String(addr).slice(i + 1).toLowerCase(); }
-function isHumanName_(n) { return !!n && !/^(ai|claude|gpt|bot|system|auto|chatgpt|gemini)\b/i.test(n) && !/^(システム|自動|ボット)/.test(n); }
+/** 承認者として認めるのは、いま操作している人（Session.getActiveUser のメール）か、スクリプト プロパティ OUTREACH_APPROVERS（カンマ区切り）に載っている名前だけ。自由記入の名前（「オーナー」など）は通さない */
+function approverAllowed_(n) {
+  n = String(n === undefined || n === null ? '' : n).trim().toLowerCase();
+  if (!n) return false;
+  var active = '';
+  try { active = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase(); } catch (err) { active = ''; }
+  if (active && n === active) return true;
+  return String(prop_('OUTREACH_APPROVERS', '')).split(/[,，、\n]/).map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean).indexOf(n) >= 0;
+}
+function isHumanName_(n) { return !!n && !/^(ai|claude|gpt|bot|system|auto|chatgpt|gemini)\b/i.test(n) && !/^(システム|自動|ボット)/.test(n) && approverAllowed_(n); }
 
 // 営業メールの禁止語（本文・件名）。「相談無料」だけは許可
-var OUTREACH_BANNED = ['実績', '件数', '即日', '24時間', '翌日', '日以内', '保証', '最安', '無料', 'キーボックス', '立会い不要', '相見積', '顧問契約', '紹介料', '手数料', '成功報酬', '報酬率', '割引'];
+var OUTREACH_BANNED = ['実績', '件数', '即日', '24時間', '翌日', '日以内', '保証', '最安', '無料', 'キーボックス', '立会い不要', '相見積', '顧問契約', '紹介料', '手数料', '成功報酬', '報酬率', '割引', '小修繕', '写真見積', '1件から', '全域対応可能', '繁忙期も対応', '繁忙期でも対応'];
 var OPT_OUT_RE = /配信停止|受信拒否|オプトアウト|(今後|以後)[^\n]{0,30}(ご連絡|配信|送信)[^\n]{0,20}(不要|控え|停止|お断り|希望され)|(不要|ご不要)[^\n]{0,30}(ご連絡|連絡)を?(控え|停止)|ご連絡を控え/;
 
 /** 本文・件名の点検。戻り値：問題の文字列の配列（空なら通過）。運営者情報（SENDER_BLOCK）が未設定のときは先頭が「運営者情報が未設定」 */

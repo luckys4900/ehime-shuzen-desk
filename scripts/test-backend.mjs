@@ -10,7 +10,7 @@ const LEGACY_PARTNER_HEADERS = ['受付日時', '受付番号', '会社名・屋
 // opts.bare: 営業台帳を導入する前の既存台帳（案件・協力事業者だけ、古い見出し）を再現する
 export function makeEnv(opts = {}) {
   // opts.mailFails: 通知メールの送信が例外になる（日次上限超過の再現）
-  const props = { SHEET_ID: 'sheet1', PHOTO_FOLDER_ID: 'folder1', CASE_PREFIX: 'MAT', NOTIFY_EMAIL: 'desk@example.com', LP_BASE_URL: 'https://lp.sample-desk.jp', LP_DEFAULT_PATH: '/repair/' };   // LP は架空の本番ホスト（デモのURLではない）
+  const props = { SHEET_ID: 'sheet1', PHOTO_FOLDER_ID: 'folder1', CASE_PREFIX: 'MAT', NOTIFY_EMAIL: 'desk@example.com', LP_BASE_URL: 'https://lp.sample-desk.jp', LP_DEFAULT_PATH: '/repair/', OUTREACH_APPROVERS: '架空 太郎' };   // LP は架空の本番ホスト（デモのURLではない）
   const rows = { 案件: [], 協力事業者: [] };
   const hdr = {}; // シート名 -> 見出し行（無ければシートは存在しない）
   const trashed = [];
@@ -2173,5 +2173,32 @@ t('営業画面: the status line is derived from the sheet (survives a reload), 
   for (const fn of ['sbReplyPreview', 'sbReplyDraft', 'sbReplySlots', 'sbHandoff', 'sbHandoffSent', 'sbReplyDone', 'sbPartnerText', 'sbPartnerAnswer']) assert.equal(typeof env[fn], 'function', fn);
 });
 
+t('F-11. 営業文面の禁止語に 小修繕・写真見積・1件から・全域対応可能・繁忙期も対応 が入っている', () => {
+  const E = ob(1);
+  for (const w of ['小修繕', '写真見積', '1件から', '全域対応可能', '繁忙期も対応', '繁忙期でも対応', '１件から']) {
+    const r = E.draft(0, { body: goodBody('ご案内：' + w + 'です。') }); assert.equal(r.error, 'body', w); assert.ok(r.problems.length > 0, w);
+  }
+  assert.equal(E.draft(0).ok, true);   // 禁止語が無ければ通る
+});
+t('F-11. 承認者は自由記入ではない：いま操作している人か OUTREACH_APPROVERS（カンマ区切り）の値だけ。載っていない名前は断る', () => {
+  const E = ob(2);
+  delete E.props.OUTREACH_APPROVERS;
+  assert.equal(E.draft(0).error, 'no_approver');                                 // 一覧が未設定なら、人の名前らしくても通さない
+  assert.equal(E.draft(0, { approver: 'オーナー' }).error, 'no_approver');
+  E.props.OUTREACH_APPROVERS = '架空 太郎, 架空 花子';
+  assert.equal(E.draft(0, { approver: 'オーナー' }).error, 'no_approver');       // 載っていない名前
+  assert.equal(E.draft(0, { approver: 'Claude' }).error, 'no_approver');         // AI 名は一覧に載っていても通らない形
+  E.props.OUTREACH_APPROVERS = 'Claude, 架空 太郎';
+  assert.equal(E.draft(0, { approver: 'Claude' }).error, 'no_approver');
+  E.props.OUTREACH_APPROVERS = '架空 太郎, 架空 花子';
+  assert.equal(E.draft(0, { approver: '架空 花子' }).ok, true);                  // 一覧にある名前
+  // いま操作している人（Session のメール）は、一覧に無くても承認者になれる
+  E.props.OUTREACH_APPROVERS = '';
+  E.env.Session.getActiveUser = () => ({ getEmail: () => 'owner@example.com' });
+  assert.equal(E.env.isHumanName_('owner@example.com'), true);
+  assert.equal(E.env.isHumanName_('オーナー'), false);
+  assert.equal(E.env.isHumanName_('other@example.com'), false);
+  delete E.env.Session.getActiveUser;
+});
 console.log(`backend tests passed: ${passed}`);
 }

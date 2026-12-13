@@ -31,15 +31,15 @@ https://luckys4900.github.io/ehime-shuzen-desk/repair/kanri/?utm_source=visit&ut
 
 | 群 | 付けるパラメータ | ヒーローの主ボタン |
 |---|---|---|
-| A | `?offer=quote` | 今ある1件を見積相談 |
+| A | `?offer=quote` | 具体的な案件を相談する |
 | B | `?offer=feasibility` | 写真で対応可否を確認 |
-| C | `?offer=second`（愛媛修繕デスクのみ） | 繁忙時の第二施工店として相談 |
+| C | `?offer=second`（愛媛修繕デスクのみ） | もう一つの相談窓口として相談 |
 
 例：`https://luckys4900.github.io/ehime-shuzen-desk/repair/kanri/?offer=second&utm_campaign=2026-10-kanri&ref=group-c`
 
 - 入口コピーは台帳の「入口コピー」列に、URLの値は「流入元」列に残ります（同じタブ内でページを移動しても引き継ぎます）。
 - 勝敗はクリック率だけで決めず、返信・案件相談・現調依頼・見積化・成約・成約金額・粗利・再依頼まで追ってください（台帳の右側の列）。
-- ヒーローには、主CTA「今ある1件を見積相談」（`quote_request_click`）と、副CTA「写真で対応可否を確認」（`feasibility_check_click`）の2つがあります。どちらから来た相談かは、台帳の「相談の種類」で分かります。
+- ヒーローには、主CTA「具体的な案件を相談する」（`quote_request_click`）と、副CTA「写真で対応可否を確認」（`feasibility_check_click`）の2つがあります。どちらから来た相談かは、台帳の「相談の種類」で分かります。
 
 ## 比較する指標
 
