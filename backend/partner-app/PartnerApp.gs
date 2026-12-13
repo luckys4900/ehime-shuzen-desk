@@ -118,8 +118,8 @@ function myCaseRows_(email) {
   var t = readTable_(CASE_SHEET, CASE_HEADERS);
   return t.rows.filter(function (r) { return str_(r['担当者メール']).toLowerCase() === email && str_(r['案件番号']); });
 }
-function myAnswers_(email, caseNo) {
-  var t = readTable_(ANSWER_SHEET, ANSWER_HEADERS);
+function myAnswers_(email, caseNo, table) {
+  var t = table || readTable_(ANSWER_SHEET, ANSWER_HEADERS);
   return t.rows.filter(function (r) { return str_(r['案件番号']) === caseNo && str_(r['回答者メール']).toLowerCase() === email; })
     .map(function (r) {
       return { id: str_(r['回答ID']), kind: str_(r['種別']), value: str_(r['値']), amount: r['金額'] === '' ? null : Number(r['金額']), date: dateStr_(r['日付']),
@@ -132,14 +132,27 @@ function latest_(answers, kind) {
   return found;
 }
 function needsSiteVisit_(row) { return /^(要|必要|あり|はい|yes|y|○|〇|true)/i.test(str_(row['現地調査の要否'])); }
-function isClosedByAdmin_(row) { return CLOSED_STATES.indexOf(str_(row['状態'])) >= 0; }
+/** 状態の表記ゆれ（全角・前後の空白）を吸収して照合する。管理側が 担当案件 の「状態」にこれらの値を入れると、書き込みはすべて拒否される */
+function normState_(v) { var s = str_(v); try { s = s.normalize('NFKC'); } catch (e) { /* 古い環境では正規化なし */ } return s.replace(/\s+/g, ''); }
+function isClosedByAdmin_(row) { return CLOSED_STATES.indexOf(normState_(row['状態'])) >= 0; }
+/** 画面の版。自分の回答の件数＋最後の回答ID＋（あれば）担当案件の任意列「更新日時」。古い画面からの上書きを検出する */
+function versionOf_(row, answers) {
+  var u = row['更新日時'];
+  u = u instanceof Date ? String(u.getTime()) : str_(u);
+  return answers.length + ':' + (answers.length ? answers[answers.length - 1].id : '') + '|' + u;
+}
+/** 番地以下（数字・◯丁目・◯番地）が混ざっていたら切り落とし、市町＋町名までにする（防御。本処理は管理者側） */
+function areaOnly_(v) {
+  var s = mask_(str_(v)), m = /[0-9０-９]|[一二三四五六七八九十]+(?:丁目|番地)/.exec(s);
+  return m ? s.slice(0, m.index).replace(/[\s　\-ー－の]+$/, '') : s;
+}
 
 /** 次にやること・状態の表示・使えるボタンを、案件の行と自分の回答履歴から決める */
 function progressOf_(row, answers) {
   var f = latest_(answers, '対応可否'), done = latest_(answers, '完了');
-  if (isClosedByAdmin_(row)) return { label: '終了', next: 'この案件は終了しました。', actions: ['report'], closed: true, urgent: false };
+  if (isClosedByAdmin_(row)) return { label: '終了', next: 'この案件は終了しました。', actions: [], closed: true, urgent: false };
   if (!f) return { label: '回答待ち', next: '対応できるか回答してください。', actions: ['answer', 'report'], closed: false, urgent: true };
-  if (f.value === '対応不可') return { label: '対応不可', next: '回答済みです。管理者からの連絡をお待ちください。', actions: ['answer', 'report'], closed: false, urgent: false };
+  if (f.value === '対応不可') return { label: '対応不可', next: '回答済みです。管理者からの連絡をお待ちください。', actions: ['report'], closed: false, urgent: false };
   if (done) return { label: '完了報告済み', next: '完了を報告しました。管理者の確認をお待ちください。', actions: ['report'], closed: false, urgent: false };
   if (needsSiteVisit_(row) && !latest_(answers, '現地確認日')) return { label: '現地確認日待ち', next: '現地確認の日を登録してください。', actions: ['visit', 'report', 'answer'], closed: false, urgent: true };
   if (!latest_(answers, '見積')) return { label: '見積待ち', next: '見積金額を入力してください。', actions: ['quote', 'visit', 'report'], closed: false, urgent: true };
@@ -150,7 +163,7 @@ function summary_(row, answers) {
   var p = progressOf_(row, answers), deadline = dateStr_(row['回答期限']);
   var f = latest_(answers, '対応可否');
   return {
-    caseNo: str_(row['案件番号']), assignedAt: dateStr_(row['割当日']), workType: str_(row['工事種別']), area: str_(row['物件エリア']),
+    caseNo: str_(row['案件番号']), assignedAt: dateStr_(row['割当日']), workType: str_(row['工事種別']), area: areaOnly_(row['物件エリア']),
     buildingType: str_(row['建物種別']), deadline: deadline, status: p.label, nextAction: p.next, actions: p.actions, closed: p.closed,
     needsAnswer: !f && !p.closed, overdue: !!deadline && !f && !p.closed && deadline < today_(),
   };
@@ -196,23 +209,62 @@ function getMyCase(caseNo) {
   s.photoFolderUrl = isDriveUrl_(photo) ? photo : '';
   s.siteVisitNeeded = needsSiteVisit_(row);
   s.adminMemo = mask_(str_(row['管理者メモ']));
+  s.version = versionOf_(row, answers);
   s.history = answers.map(function (a) { return { kind: a.kind, value: a.value, amount: a.amount, date: a.date, photoUrl: a.photoUrl, memo: a.memo, at: a.at, sync: a.sync }; });
   return s;
 }
 
 // ---- 書き込み（回答シートへの追記のみ） --------------------------------------------------------------------
 
-/** 担当・未終了を確かめて回答を1行追記し、更新後の案件を返す。allowAfterComplete: 完了報告後でも受け付ける（報告のみ） */
-function append_(email, caseNo, kind, f, allowAfterComplete) {
-  var row = findMyCase_(email, caseNo), no = str_(row['案件番号']);
-  if (isClosedByAdmin_(row)) fail_('この案件は終了しているため、操作できません。');
-  if (!allowAfterComplete && latest_(myAnswers_(email, no), '完了')) fail_('完了を報告済みのため、操作できません。変更は「管理者へ連絡」からお願いします。');
+/** 順序の強制（サーバー側）。画面でボタンを隠すだけでなく、直接呼ばれても守る */
+function checkOrder_(kind, answers) {
+  if (kind === '報告') return;
+  if (latest_(answers, '完了')) fail_('完了を報告済みのため、操作できません。変更は「管理者へ連絡」からお願いします。');
+  var f = latest_(answers, '対応可否');
+  if (kind === '対応可否') {
+    if (f && f.value === '対応不可') fail_('「対応不可」と回答済みのため、操作できません。変更は「管理者へ連絡」からお願いします。');
+    return;
+  }
+  if (!f) fail_('先に対応可否を回答してください。');
+  if (f.value === '対応不可') fail_('「対応不可」と回答済みのため、操作できません。変更は「管理者へ連絡」からお願いします。');
+  if (kind === '完了' && (!latest_(answers, '見積') || !(latest_(answers, '施工日程') || latest_(answers, '進捗')))) {
+    fail_('完了を報告する前に、見積と施工日程（または進み具合）を登録してください。');
+  }
+}
+function checkRequestId_(v) {
+  if (v === null || v === undefined || v === '') return '';
+  var s = String(v);
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(s)) fail_('送信の識別子が正しくありません。ページを再読み込みしてください。');
+  return s;
+}
+
+/** 担当・未終了・順序・重複・版を（ロック内で）確かめて回答を1行追記し、更新後の案件を返す。
+ *  opts.requestId: 画面が1回の送信ごとに作る識別子（同じ識別子の再送は、追記せずに現在の案件を返す）
+ *  opts.expectedVersion: 画面が持っている版（getMyCase の version）。食い違えば上書きせず拒否（報告は対象外） */
+function append_(email, caseNo, kind, f, opts) {
+  opts = opts || {};
+  var rid = checkRequestId_(opts.requestId), no;
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
+    var row = findMyCase_(email, caseNo);
+    no = str_(row['案件番号']);
+    if (isClosedByAdmin_(row)) fail_('この案件は終了しているため、操作できません。');
     var t = readTable_(ANSWER_SHEET, ANSWER_HEADERS);
+    var answers = myAnswers_(email, no, t);
+    if (rid) {
+      var dup = t.rows.filter(function (r) { return str_(r['回答ID']) === 'ANS-' + rid; })[0];
+      if (dup) {
+        if (str_(dup['案件番号']) !== no || str_(dup['回答者メール']).toLowerCase() !== email) fail_('送信の識別子が重複しています。ページを再読み込みしてください。');
+        return getMyCase(no);   // 再送：すでに受け付け済み。重複して書かない
+      }
+    }
+    checkOrder_(kind, answers);
+    if (kind !== '報告' && opts.expectedVersion !== undefined && opts.expectedVersion !== null && opts.expectedVersion !== '' && String(opts.expectedVersion) !== versionOf_(row, answers)) {
+      fail_('他の更新があります。再読み込みしてください');
+    }
     var rec = {
-      '回答ID': 'ANS-' + Utilities.formatDate(now_(), 'Asia/Tokyo', 'yyyyMMddHHmmss') + '-' + Math.floor(Math.random() * 9000 + 1000),
+      '回答ID': rid ? 'ANS-' + rid : 'ANS-' + Utilities.formatDate(now_(), 'Asia/Tokyo', 'yyyyMMddHHmmss') + '-' + Math.floor(Math.random() * 9000 + 1000),
       '案件番号': no, '日時': Utilities.formatDate(now_(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss'), '種別': kind,
       '値': f.value || '', '金額': f.amount === undefined ? '' : f.amount, '日付': f.date || '', '写真フォルダURL': f.photoUrl || '', 'メモ': f.memo || '',
       '取込状態': '未取込', '回答者メール': email,
@@ -222,46 +274,47 @@ function append_(email, caseNo, kind, f, allowAfterComplete) {
   return getMyCase(no);
 }
 
-function answerFeasibility(caseNo, result, reason) {
+// 書き込み関数の末尾2引数は共通：expectedVersion（画面の版。省略可）, requestId（送信ごとの識別子。省略可）
+function answerFeasibility(caseNo, result, reason, expectedVersion, requestId) {
   var email = requirePartner_();
   if (FEASIBILITY.indexOf(result) < 0) fail_('「対応可」「条件付き」「対応不可」から選んでください。');
   var memo = checkText_(reason, MAX_SHORT, '理由', result !== '対応可');
-  return append_(email, caseNo, '対応可否', { value: result, memo: memo });
+  return append_(email, caseNo, '対応可否', { value: result, memo: memo }, { expectedVersion: expectedVersion, requestId: requestId });
 }
-function setSiteVisitDate(caseNo, date, memo) {
+function setSiteVisitDate(caseNo, date, memo, expectedVersion, requestId) {
   var email = requirePartner_();
   var d = checkDate_(date, '現地確認日'), m = checkText_(memo, MAX_SHORT, 'メモ', false);
-  return append_(email, caseNo, '現地確認日', { value: d, date: d, memo: m });
+  return append_(email, caseNo, '現地確認日', { value: d, date: d, memo: m }, { expectedVersion: expectedVersion, requestId: requestId });
 }
-function submitQuote(caseNo, amount, memo) {
+function submitQuote(caseNo, amount, memo, expectedVersion, requestId) {
   var email = requirePartner_();
   var n = checkAmount_(amount), m = checkText_(memo, MAX_SHORT, 'メモ', false);
-  return append_(email, caseNo, '見積', { value: String(n), amount: n, memo: m });
+  return append_(email, caseNo, '見積', { value: String(n), amount: n, memo: m }, { expectedVersion: expectedVersion, requestId: requestId });
 }
-function setSchedule(caseNo, startDate, endDate, memo) {
+function setSchedule(caseNo, startDate, endDate, memo, expectedVersion, requestId) {
   var email = requirePartner_();
   var s = checkDate_(startDate, '工事の開始日'), e = endDate ? checkDate_(endDate, '工事の終了予定日', s) : '';
   var m = checkText_(memo, MAX_SHORT, 'メモ', false);
-  return append_(email, caseNo, '施工日程', { value: e ? s + '〜' + e : s, date: s, memo: m });
+  return append_(email, caseNo, '施工日程', { value: e ? s + '〜' + e : s, date: s, memo: m }, { expectedVersion: expectedVersion, requestId: requestId });
 }
-function updateProgress(caseNo, stage, memo) {
+function updateProgress(caseNo, stage, memo, expectedVersion, requestId) {
   var email = requirePartner_();
   if (PROGRESS_STAGES.indexOf(stage) < 0) fail_('進み具合を選んでください。');
   var m = checkText_(memo, MAX_SHORT, '一言メモ', false);
-  return append_(email, caseNo, '進捗', { value: stage, memo: m });
+  return append_(email, caseNo, '進捗', { value: stage, memo: m }, { expectedVersion: expectedVersion, requestId: requestId });
 }
-function markComplete(caseNo, photoFolderUrl, note) {
+function markComplete(caseNo, photoFolderUrl, note, expectedVersion, requestId) {
   var email = requirePartner_();
   var url = checkPhotoUrl_(photoFolderUrl), m = checkText_(note, MAX_SHORT, 'メモ', false);
   if (!url && !m) fail_('完了写真のリンク、またはメモのどちらかを入力してください。');
-  return append_(email, caseNo, '完了', { value: '完了', photoUrl: url, memo: m, date: today_() });
+  return append_(email, caseNo, '完了', { value: '完了', photoUrl: url, memo: m, date: today_() }, { expectedVersion: expectedVersion, requestId: requestId });
 }
-function sendReport(caseNo, text, kind) {
+function sendReport(caseNo, text, kind, requestId) {
   var email = requirePartner_();
   var k = kind ? String(kind) : 'その他';
   if (REPORT_KINDS.indexOf(k) < 0) fail_('連絡の種類を選んでください。');
   var m = checkText_(text, MAX_LONG, '連絡内容', true);
-  return append_(email, caseNo, '報告', { value: k, memo: m }, true);
+  return append_(email, caseNo, '報告', { value: k, memo: m }, { requestId: requestId });
 }
 
 /** 初回の準備用：シートと見出し行がなければ作る（データは書かない）。オーナー自身を PARTNER_EMAILS に入れて実行する */

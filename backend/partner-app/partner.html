@@ -120,13 +120,52 @@ window.API = window.API || {
     view(c.caseNo, box, showList);
   }
 
-  // フォーム共通：送信中は押せなくし、成功したら案件を再表示する（状態はサーバーに残る）
-  function form(c, title, fields, submitText, run) {
-    var box = el('div'); var btn;
+  // フォーム共通：送信中は押せなくする。成功するまで入力は消さない。失敗したら失敗と表示し、同じ送信ID（requestId）で再送できる。
+  // 同じ内容の再送は、サーバー側で重複として扱われる（二重に登録されない）。入力を変えたときだけ新しい送信IDにする。
+  var seq = 0;
+  function newRid() { seq++; return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + seq; }
+  var TIMEOUT_MS = 30000;
+  function withTimeout(p) {
+    return new Promise(function (resolve, reject) {
+      var done = false, h = setTimeout(function () { if (!done) { done = true; reject(new Error('通信がタイムアウトしました。')); } }, TIMEOUT_MS);
+      p.then(function (r) { if (!done) { done = true; clearTimeout(h); resolve(r); } }, function (e) { if (!done) { done = true; clearTimeout(h); reject(e); } });
+    });
+  }
+  // build(rid) は { name, args } を返す。args の末尾に expectedVersion と requestId を足すのはここで行う
+  function form(c, title, fields, submitText, build) {
+    var box = el('div'), btn, busy = false, rid = newRid(), lastSnap = null;
+    var errBox = el('div', { class: 'over', role: 'alert' });
+    errBox.style.display = 'none';
     fields.forEach(function (f) { box.appendChild(f); });
+    box.appendChild(errBox);
+    function showErr(text, stale) {
+      errBox.textContent = text; errBox.style.display = 'block';
+      if (stale && !errBox.reloadBtn) {
+        errBox.reloadBtn = el('button', { class: 'btn', type: 'button', text: '最新の内容を読み込む', on: { click: function () { showCase(c.caseNo); } } });
+        box.appendChild(errBox.reloadBtn);
+      }
+    }
     btn = el('button', { class: 'btn main', type: 'button', text: submitText, on: { click: function () {
-      btn.disabled = true;
-      run().then(function (r) { toast('送りました。'); renderCase(r); }).catch(function (e) { btn.disabled = false; toast(msg(e), true); });
+      if (busy) return;                       // 連打・二重クリックは1回だけ送る
+      var req = build();
+      var snap = JSON.stringify(req);
+      if (lastSnap !== null && snap !== lastSnap) rid = newRid();   // 入力が変わったら別の送信
+      lastSnap = snap;
+      busy = true; btn.disabled = true; errBox.style.display = 'none';
+      var args = req.args.slice();
+      if (req.versioned) args.push(c.version || '');
+      args.push(rid);
+      withTimeout(call(req.name, args)).then(function (r) {
+        if (!r || !r.caseNo) throw new Error('サーバーから正しい返事がありませんでした。');
+        busy = false; toast('送りました。'); renderCase(r);
+      }).catch(function (e) {
+        busy = false; btn.disabled = false;
+        var m = msg(e), stale = /他の更新があります/.test(m);
+        btn.textContent = stale ? submitText : '再送信する';
+        if (stale) { rid = newRid(); lastSnap = null; }
+        showErr(stale ? m : '送れていません（' + m + '）。入力はそのまま残っています。もう一度「再送信する」を押してください。', stale);
+        toast('送れていません。', true);
+      });
     } } });
     box.appendChild(btn);
     view(title, box, function () { renderCase(c); });
@@ -145,26 +184,26 @@ window.API = window.API || {
       var ch = choices(['対応できます', '条件があれば対応できます', '対応できません'], function () {});
       var map = { '対応できます': '対応可', '条件があれば対応できます': '条件付き', '対応できません': '対応不可' };
       form(c, '対応できますか', [ch, field('理由（「対応できます」以外は必ず）', memo, '例：来週なら可能です／職人の手が空いていません')], '回答する',
-        function () { return call('answerFeasibility', [no, map[ch.get()] || '', memo.value]); });
+        function () { return { name: 'answerFeasibility', versioned: true, args: [no, map[ch.get()] || '', memo.value] }; });
     } else if (kind === 'visit') {
       var d = el('input', { type: 'date', min: state.today });
-      form(c, '現地確認の日', [field('現地を見に行く日', d), field('一言（時間帯など）', memo)], '登録する', function () { return call('setSiteVisitDate', [no, d.value, memo.value]); });
+      form(c, '現地確認の日', [field('現地を見に行く日', d), field('一言（時間帯など）', memo)], '登録する', function () { return { name: 'setSiteVisitDate', versioned: true, args: [no, d.value, memo.value] }; });
     } else if (kind === 'quote') {
       var a = el('input', { type: 'text', inputmode: 'numeric', placeholder: '例 480000' });
-      form(c, '見積金額', [field('金額（税抜・円）', a, '数字だけで入力してください。'), field('条件など（任意）', memo)], '見積を送る', function () { return call('submitQuote', [no, a.value, memo.value]); });
+      form(c, '見積金額', [field('金額（税抜・円）', a, '数字だけで入力してください。'), field('条件など（任意）', memo)], '見積を送る', function () { return { name: 'submitQuote', versioned: true, args: [no, a.value, memo.value] }; });
     } else if (kind === 'schedule') {
       var s = el('input', { type: 'date', min: state.today }), e = el('input', { type: 'date', min: state.today });
-      form(c, '施工の日程', [field('工事を始める日', s), field('終わる予定の日', e), field('変更の理由など（任意）', memo)], '登録する', function () { return call('setSchedule', [no, s.value, e.value, memo.value]); });
+      form(c, '施工の日程', [field('工事を始める日', s), field('終わる予定の日', e), field('変更の理由など（任意）', memo)], '登録する', function () { return { name: 'setSchedule', versioned: true, args: [no, s.value, e.value, memo.value] }; });
     } else if (kind === 'progress') {
       var pc = choices(['発注済', '着工', '工事中', '完了確認待ち'], function () {});
-      form(c, '進み具合', [pc, field('一言メモ（任意）', memo)], '更新する', function () { return call('updateProgress', [no, pc.get(), memo.value]); });
+      form(c, '進み具合', [pc, field('一言メモ（任意）', memo)], '更新する', function () { return { name: 'updateProgress', versioned: true, args: [no, pc.get(), memo.value] }; });
     } else if (kind === 'complete') {
       var u = el('input', { type: 'url', placeholder: 'https://drive.google.com/…' });
-      form(c, '完了の報告', [field('完了写真のリンク（Googleドライブ）', u, 'ドライブでフォルダを共有設定にして、リンクをコピーして貼ってください。'), field('メモ（任意）', memo)], '完了を報告する', function () { return call('markComplete', [no, u.value, memo.value]); });
+      form(c, '完了の報告', [field('完了写真のリンク（Googleドライブ）', u, 'ドライブでフォルダを共有設定にして、リンクをコピーして貼ってください。'), field('メモ（任意）', memo)], '完了を報告する', function () { return { name: 'markComplete', versioned: true, args: [no, u.value, memo.value] }; });
     } else {
       var k = el('select', {}, ['その他', '問題発生', '追加工事の相談', '質問'].map(function (o) { return el('option', { value: o, text: o }); }));
       var t = el('textarea', { maxlength: 1000 });
-      form(c, '管理者へ連絡', [field('種類', k), field('内容', t)], '送る', function () { return call('sendReport', [no, t.value, k.value]); });
+      form(c, '管理者へ連絡', [field('種類', k), field('内容', t)], '送る', function () { return { name: 'sendReport', versioned: false, args: [no, t.value, k.value] }; });
     }
   }
 
