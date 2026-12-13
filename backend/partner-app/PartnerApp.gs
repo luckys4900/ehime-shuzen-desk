@@ -1,0 +1,283 @@
+// 愛媛修繕デスク：協力会社（パートナー）用ページ。マスター台帳（CRM）とは別のプロジェクト・別のスプレッドシート。
+// デプロイ：実行＝アクセスしたユーザー／アクセス＝Googleアカウントを持つ全員（＋下の許可リスト照合）。詳細は README.md。
+// このファイルは外部ライブラリに依存しない純粋な Apps Script（ブラウザ内のデモ用モックでも動かせる）。
+// 顧客の氏名・電話・メールの列は、このプロジェクトにもパートナー用シートにも存在しない。
+
+var CASE_SHEET = '担当案件';
+var ANSWER_SHEET = '回答';
+var CASE_HEADERS = ['案件番号', '割当日', '工事種別', '物件エリア', '建物種別', '修繕内容', '顧客の希望', '希望時期', '写真フォルダURL', '現地調査の要否', '管理者メモ', '回答期限', '状態', '担当者メール'];
+var ANSWER_HEADERS = ['回答ID', '案件番号', '日時', '種別', '値', '金額', '日付', '写真フォルダURL', 'メモ', '取込状態', '回答者メール'];
+var ANSWER_KINDS = ['対応可否', '現地確認日', '見積', '施工日程', '進捗', '完了', '報告'];
+var FEASIBILITY = ['対応可', '条件付き', '対応不可'];
+var PROGRESS_STAGES = ['発注済', '着工', '工事中', '完了確認待ち'];
+var REPORT_KINDS = ['問題発生', '追加工事の相談', '質問', 'その他'];
+var CLOSED_STATES = ['完了', '終了', 'クローズ', 'キャンセル', '取消', '失注', '対応不可'];
+var MAX_AMOUNT = 9000000000;
+var MAX_SHORT = 200;     // 理由・一言メモ
+var MAX_LONG = 1000;     // 報告本文
+var MAX_MAXDAYS = 1100;  // 日付は今日から約3年先まで
+
+// ---- 共通 -------------------------------------------------------------------------------------------------
+
+/** 数式として解釈されうる文字列の先頭に ' を付ける（管理側 Code.gs の cell_ と同じ方式） */
+function cell_(v) {
+  if (typeof v !== 'string' || v === '') return v;
+  if (v.charAt(0) === "'") return v;
+  return (/^\s*[=+\-@]/.test(v) || /^[\t\r\n]/.test(v) || /^0\d+$/.test(v)) ? "'" + v : v;
+}
+function now_() { return new Date(); }
+function today_() { return Utilities.formatDate(now_(), 'Asia/Tokyo', 'yyyy-MM-dd'); }
+function fail_(msg) { throw new Error(msg); }
+
+/** 本人確認。許可リスト（スクリプトプロパティ PARTNER_EMAILS）に載っていない・メールが取れない・リストが空のときは必ず拒否 */
+function requirePartner_() {
+  var email = '';
+  try { email = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase(); } catch (e) { email = ''; }
+  var raw = PropertiesService.getScriptProperties().getProperty('PARTNER_EMAILS') || '';
+  var list = String(raw).toLowerCase().split(/[\s,;、]+/).filter(function (s) { return s; });
+  if (!email || !list.length || list.indexOf(email) < 0) fail_('このページを開く権限がありません。管理者にお問い合わせください。');
+  return email;
+}
+
+function openBook_() {
+  var id = PropertiesService.getScriptProperties().getProperty('PARTNER_SHEET_ID');
+  return id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+}
+function readTable_(name, headers) {
+  var sh = openBook_().getSheetByName(name);
+  if (!sh) fail_('シート「' + name + '」がありません。管理者にお問い合わせください。');
+  var values = sh.getDataRange().getValues();
+  var head = (values[0] || []).map(function (h) { return String(h).trim(); });
+  headers.forEach(function (h) { if (head.indexOf(h) < 0) fail_('シート「' + name + '」に列「' + h + '」がありません。管理者にお問い合わせください。'); });
+  var rows = [];
+  for (var i = 1; i < values.length; i++) {
+    var o = {};
+    for (var c = 0; c < head.length; c++) o[head[c]] = values[i][c];
+    rows.push(o);
+  }
+  return { sheet: sh, head: head, rows: rows };
+}
+function str_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, 'Asia/Tokyo', 'yyyy-MM-dd');
+  return v === null || v === undefined ? '' : String(v).trim();
+}
+function dateStr_(v) {
+  var s = str_(v);
+  var m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/.exec(s);
+  if (!m) return s;
+  return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+}
+/** 万一、管理者が伏字にし損ねても、電話番号・メールらしい並びは出さない（二重の防御） */
+function mask_(s) {
+  return String(s || '')
+    .replace(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g, '＊＊＊')
+    .replace(/(?:\+?81[-\s]?)?0\d{1,4}[-ー\s]?\d{1,4}[-ー\s]?\d{3,4}/g, '＊＊＊');
+}
+
+function isDriveUrl_(u) {
+  return /^https:\/\/drive\.google\.com\/(drive\/(u\/\d+\/)?folders\/[\w-]+|file\/d\/[\w-]+|open\?id=[\w-]+|folderview\?id=[\w-]+|drive\/u\/\d+\/folders\/[\w-]+)[\w\-\/?#&=.%]*$/.test(u);
+}
+function checkPhotoUrl_(u) {
+  u = String(u === null || u === undefined ? '' : u).trim();
+  if (!u) return '';
+  if (u.length > 300 || !isDriveUrl_(u)) fail_('写真のリンクは、Googleドライブ（drive.google.com）のフォルダまたはファイルのリンクを貼ってください。');
+  return u;
+}
+function checkText_(v, max, label, required) {
+  var s = String(v === null || v === undefined ? '' : v).replace(/\r\n?/g, '\n').trim();
+  if (required && !s) fail_(label + 'を入力してください。');
+  if (s.length > max) fail_(label + 'は' + max + '文字以内にしてください。');
+  return s;
+}
+/** 'YYYY-MM-DD'（または YYYY/M/D）。実在する日付で、今日以降、約3年先まで。戻り値は 'YYYY-MM-DD' */
+function checkDate_(v, label, notBefore) {
+  var m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/.exec(String(v === null || v === undefined ? '' : v).trim());
+  if (!m) fail_(label + 'は日付（例 2026-12-25）で入力してください。');
+  var y = +m[1], mo = +m[2], d = +m[3], dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) fail_(label + 'が存在しない日付です。');
+  var s = y + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+  var t = today_(), tt = t.split('-');
+  var days = (dt.getTime() - Date.UTC(+tt[0], +tt[1] - 1, +tt[2])) / 86400000;
+  if (s < t) fail_(label + 'は今日以降の日付にしてください。');
+  if (notBefore && s < notBefore) fail_(label + 'は開始日以降にしてください。');
+  if (days > MAX_MAXDAYS) fail_(label + 'が先すぎます。日付をご確認ください。');
+  return s;
+}
+/** 正の整数（円）。小数・マイナス・0・桁あふれ・カンマ以外の文字は拒否 */
+function checkAmount_(v) {
+  var s = String(v === null || v === undefined ? '' : v).replace(/[,，\s円]/g, '');
+  if (!/^\d{1,10}$/.test(s)) fail_('見積金額は、円の整数（例 480000）で入力してください。');
+  var n = Number(s);
+  if (!(n >= 1) || n > MAX_AMOUNT) fail_('見積金額は1円以上、90億円以下で入力してください。');
+  return n;
+}
+
+// ---- 読み取り（本人の担当案件だけ） -------------------------------------------------------------------------
+
+function myCaseRows_(email) {
+  var t = readTable_(CASE_SHEET, CASE_HEADERS);
+  return t.rows.filter(function (r) { return str_(r['担当者メール']).toLowerCase() === email && str_(r['案件番号']); });
+}
+function myAnswers_(email, caseNo) {
+  var t = readTable_(ANSWER_SHEET, ANSWER_HEADERS);
+  return t.rows.filter(function (r) { return str_(r['案件番号']) === caseNo && str_(r['回答者メール']).toLowerCase() === email; })
+    .map(function (r) {
+      return { id: str_(r['回答ID']), kind: str_(r['種別']), value: str_(r['値']), amount: r['金額'] === '' ? null : Number(r['金額']), date: dateStr_(r['日付']),
+        photoUrl: str_(r['写真フォルダURL']), memo: str_(r['メモ']), at: str_(r['日時']), sync: str_(r['取込状態']) };
+    });
+}
+function latest_(answers, kind) {
+  var found = null;
+  answers.forEach(function (a) { if (a.kind === kind) found = a; });
+  return found;
+}
+function needsSiteVisit_(row) { return /^(要|必要|あり|はい|yes|y|○|〇|true)/i.test(str_(row['現地調査の要否'])); }
+function isClosedByAdmin_(row) { return CLOSED_STATES.indexOf(str_(row['状態'])) >= 0; }
+
+/** 次にやること・状態の表示・使えるボタンを、案件の行と自分の回答履歴から決める */
+function progressOf_(row, answers) {
+  var f = latest_(answers, '対応可否'), done = latest_(answers, '完了');
+  if (isClosedByAdmin_(row)) return { label: '終了', next: 'この案件は終了しました。', actions: ['report'], closed: true, urgent: false };
+  if (!f) return { label: '回答待ち', next: '対応できるか回答してください。', actions: ['answer', 'report'], closed: false, urgent: true };
+  if (f.value === '対応不可') return { label: '対応不可', next: '回答済みです。管理者からの連絡をお待ちください。', actions: ['answer', 'report'], closed: false, urgent: false };
+  if (done) return { label: '完了報告済み', next: '完了を報告しました。管理者の確認をお待ちください。', actions: ['report'], closed: false, urgent: false };
+  if (needsSiteVisit_(row) && !latest_(answers, '現地確認日')) return { label: '現地確認日待ち', next: '現地確認の日を登録してください。', actions: ['visit', 'report', 'answer'], closed: false, urgent: true };
+  if (!latest_(answers, '見積')) return { label: '見積待ち', next: '見積金額を入力してください。', actions: ['quote', 'visit', 'report'], closed: false, urgent: true };
+  if (!latest_(answers, '施工日程')) return { label: '日程待ち', next: '施工の予定日を登録してください。', actions: ['schedule', 'quote', 'report'], closed: false, urgent: true };
+  return { label: '施工中', next: '作業の進み具合を更新し、終わったら完了報告をしてください。', actions: ['progress', 'complete', 'schedule', 'report'], closed: false, urgent: false };
+}
+function summary_(row, answers) {
+  var p = progressOf_(row, answers), deadline = dateStr_(row['回答期限']);
+  var f = latest_(answers, '対応可否');
+  return {
+    caseNo: str_(row['案件番号']), assignedAt: dateStr_(row['割当日']), workType: str_(row['工事種別']), area: str_(row['物件エリア']),
+    buildingType: str_(row['建物種別']), deadline: deadline, status: p.label, nextAction: p.next, actions: p.actions, closed: p.closed,
+    needsAnswer: !f && !p.closed, overdue: !!deadline && !f && !p.closed && deadline < today_(),
+  };
+}
+
+function listMyCases() {
+  var email = requirePartner_();
+  var ans = readTable_(ANSWER_SHEET, ANSWER_HEADERS).rows;
+  var list = myCaseRows_(email).map(function (r) {
+    var no = str_(r['案件番号']);
+    var mine = ans.filter(function (a) { return str_(a['案件番号']) === no && str_(a['回答者メール']).toLowerCase() === email; })
+      .map(function (a) { return { kind: str_(a['種別']), value: str_(a['値']) }; });
+    return summary_(r, mine);
+  });
+  // 新しい・未回答（期限の近い順）→ 作業中 → 終了
+  list.sort(function (a, b) {
+    var ra = a.closed ? 2 : (a.needsAnswer ? 0 : 1), rb = b.closed ? 2 : (b.needsAnswer ? 0 : 1);
+    if (ra !== rb) return ra - rb;
+    var da = a.deadline || '9999-12-31', db = b.deadline || '9999-12-31';
+    if (da !== db) return da < db ? -1 : 1;
+    return a.assignedAt < b.assignedAt ? 1 : -1;
+  });
+  return { today: today_(), cases: list };
+}
+
+function findMyCase_(email, caseNo) {
+  caseNo = String(caseNo === null || caseNo === undefined ? '' : caseNo).trim();
+  if (!caseNo || caseNo.length > 60) fail_('案件が見つかりません。');
+  var rows = myCaseRows_(email).filter(function (r) { return str_(r['案件番号']) === caseNo; });
+  if (!rows.length) fail_('この案件は、あなたの担当ではありません。');   // 他者の案件も存在しない案件も同じ文言
+  return rows[0];
+}
+
+function getMyCase(caseNo) {
+  var email = requirePartner_();
+  var row = findMyCase_(email, caseNo), no = str_(row['案件番号']);
+  var answers = myAnswers_(email, no);
+  var photo = str_(row['写真フォルダURL']);
+  var s = summary_(row, answers);
+  s.repairText = mask_(str_(row['修繕内容']));
+  s.wish = mask_(str_(row['顧客の希望']));
+  s.wishPeriod = str_(row['希望時期']);
+  s.photoFolderUrl = isDriveUrl_(photo) ? photo : '';
+  s.siteVisitNeeded = needsSiteVisit_(row);
+  s.adminMemo = mask_(str_(row['管理者メモ']));
+  s.history = answers.map(function (a) { return { kind: a.kind, value: a.value, amount: a.amount, date: a.date, photoUrl: a.photoUrl, memo: a.memo, at: a.at, sync: a.sync }; });
+  return s;
+}
+
+// ---- 書き込み（回答シートへの追記のみ） --------------------------------------------------------------------
+
+/** 担当・未終了を確かめて回答を1行追記し、更新後の案件を返す。allowAfterComplete: 完了報告後でも受け付ける（報告のみ） */
+function append_(email, caseNo, kind, f, allowAfterComplete) {
+  var row = findMyCase_(email, caseNo), no = str_(row['案件番号']);
+  if (isClosedByAdmin_(row)) fail_('この案件は終了しているため、操作できません。');
+  if (!allowAfterComplete && latest_(myAnswers_(email, no), '完了')) fail_('完了を報告済みのため、操作できません。変更は「管理者へ連絡」からお願いします。');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var t = readTable_(ANSWER_SHEET, ANSWER_HEADERS);
+    var rec = {
+      '回答ID': 'ANS-' + Utilities.formatDate(now_(), 'Asia/Tokyo', 'yyyyMMddHHmmss') + '-' + Math.floor(Math.random() * 9000 + 1000),
+      '案件番号': no, '日時': Utilities.formatDate(now_(), 'Asia/Tokyo', 'yyyy/MM/dd HH:mm:ss'), '種別': kind,
+      '値': f.value || '', '金額': f.amount === undefined ? '' : f.amount, '日付': f.date || '', '写真フォルダURL': f.photoUrl || '', 'メモ': f.memo || '',
+      '取込状態': '未取込', '回答者メール': email,
+    };
+    t.sheet.appendRow(t.head.map(function (h) { return h in rec ? cell_(rec[h]) : ''; }));
+  } finally { lock.releaseLock(); }
+  return getMyCase(no);
+}
+
+function answerFeasibility(caseNo, result, reason) {
+  var email = requirePartner_();
+  if (FEASIBILITY.indexOf(result) < 0) fail_('「対応可」「条件付き」「対応不可」から選んでください。');
+  var memo = checkText_(reason, MAX_SHORT, '理由', result !== '対応可');
+  return append_(email, caseNo, '対応可否', { value: result, memo: memo });
+}
+function setSiteVisitDate(caseNo, date, memo) {
+  var email = requirePartner_();
+  var d = checkDate_(date, '現地確認日'), m = checkText_(memo, MAX_SHORT, 'メモ', false);
+  return append_(email, caseNo, '現地確認日', { value: d, date: d, memo: m });
+}
+function submitQuote(caseNo, amount, memo) {
+  var email = requirePartner_();
+  var n = checkAmount_(amount), m = checkText_(memo, MAX_SHORT, 'メモ', false);
+  return append_(email, caseNo, '見積', { value: String(n), amount: n, memo: m });
+}
+function setSchedule(caseNo, startDate, endDate, memo) {
+  var email = requirePartner_();
+  var s = checkDate_(startDate, '工事の開始日'), e = endDate ? checkDate_(endDate, '工事の終了予定日', s) : '';
+  var m = checkText_(memo, MAX_SHORT, 'メモ', false);
+  return append_(email, caseNo, '施工日程', { value: e ? s + '〜' + e : s, date: s, memo: m });
+}
+function updateProgress(caseNo, stage, memo) {
+  var email = requirePartner_();
+  if (PROGRESS_STAGES.indexOf(stage) < 0) fail_('進み具合を選んでください。');
+  var m = checkText_(memo, MAX_SHORT, '一言メモ', false);
+  return append_(email, caseNo, '進捗', { value: stage, memo: m });
+}
+function markComplete(caseNo, photoFolderUrl, note) {
+  var email = requirePartner_();
+  var url = checkPhotoUrl_(photoFolderUrl), m = checkText_(note, MAX_SHORT, 'メモ', false);
+  if (!url && !m) fail_('完了写真のリンク、またはメモのどちらかを入力してください。');
+  return append_(email, caseNo, '完了', { value: '完了', photoUrl: url, memo: m, date: today_() });
+}
+function sendReport(caseNo, text, kind) {
+  var email = requirePartner_();
+  var k = kind ? String(kind) : 'その他';
+  if (REPORT_KINDS.indexOf(k) < 0) fail_('連絡の種類を選んでください。');
+  var m = checkText_(text, MAX_LONG, '連絡内容', true);
+  return append_(email, caseNo, '報告', { value: k, memo: m }, true);
+}
+
+/** 初回の準備用：シートと見出し行がなければ作る（データは書かない）。オーナー自身を PARTNER_EMAILS に入れて実行する */
+function installPartnerSheets() {
+  requirePartner_();
+  var book = openBook_();
+  [[CASE_SHEET, CASE_HEADERS], [ANSWER_SHEET, ANSWER_HEADERS]].forEach(function (p) {
+    var sh = book.getSheetByName(p[0]) || book.insertSheet(p[0]);
+    if (sh.getLastRow() === 0) sh.appendRow(p[1]);
+  });
+  return { ok: true };
+}
+
+function doGet() {
+  try { requirePartner_(); } catch (e) {
+    return HtmlService.createHtmlOutput('<meta name="viewport" content="width=device-width,initial-scale=1"><body style="font-family:sans-serif;padding:24px"><h2>ご利用できません</h2><p>このページは、登録された協力会社の方だけがご利用いただけます。ログインしているGoogleアカウントをご確認ください。</p></body>').setTitle('愛媛修繕デスク');
+  }
+  return HtmlService.createHtmlOutputFromFile('partner').setTitle('愛媛修繕デスク 協力会社ページ').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
