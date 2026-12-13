@@ -67,6 +67,22 @@ async function walk(vp, size) {
   assert.match(await body(A), /個別最適化/);
 
   // ---- 一括承認 ----
+  // 会社の詳細：承認は、開いているタブの「この○○の文面を承認」だけ（会社カードに、別の承認ボタンは無い）。別のタブへ切り替えても、そのタブ自身のボタンが、そのチャネルを承認する
+  {
+    const cands = (await page.evaluate(() => __demo.syncCall('adminBulkCandidates', []))).items, pick = cands.find((c) => c.channel === 'phone') || cands.find((c) => c.channel === 'form');
+    assert.ok(pick, '承認できる文面がありません');
+    const LAB = { email: 'メール', form: 'フォーム', phone: '電話' };
+    await click(nav('その他'), 'その他'); await click(btn(A, '営業先一覧'), '営業先一覧'); await A.locator('button.card.block').filter({ hasText: pick.name }).first().click(); await A.locator('[role=tab]').first().waitFor();
+    const other = Object.keys(LAB).find((k) => k !== pick.channel && k !== 'email');
+    await A.locator('[role=tab]').filter({ hasText: LAB[other] }).first().click(); assert.equal(await A.getByRole('button', { name: /表示中（/ }).count(), 0, '会社カードに、別の承認ボタンがあります');
+    assert.equal(await A.getByRole('button', { name: /の文面を承認$/ }).count() <= 1, true);
+    await A.locator('[role=tab]').filter({ hasText: LAB[pick.channel] }).first().click();
+    const ap = A.getByRole('button', { name: 'この' + LAB[pick.channel] + 'の文面を承認' }); assert.equal(await ap.count(), 1); assert.equal(await A.getByRole('button', { name: /の文面を承認$/ }).count(), 1);
+    await ap.click(); await A.getByText('承認しました').first().waitFor({ timeout: 5000 }); await page.waitForTimeout(400);
+    assert.equal(await A.locator('[role=tab]').filter({ hasText: LAB[pick.channel] }).first().getAttribute('aria-selected'), 'true');
+    const after = (await page.evaluate(() => __demo.syncCall('adminBulkCandidates', []))).items; assert.ok(!after.some((c) => c.cid === pick.cid && c.channel === pick.channel), '承認したチャネルが、まだ承認待ちです');
+    assert.ok(after.length === cands.length - 1, 'ほかのチャネルまで承認されています');
+  }
   flow = '2 一括承認（下書き・承認）';
   await click(nav('ホーム'), 'ホーム'); await measure('営業文面の承認（一括：ホーム→選ぶ→承認）', async () => { await click(btn(A, '承認できる文面を確認する'), '承認できる文面');
   await A.locator('input[type=checkbox]').first().waitFor(); await shot('drafts-bulk');
@@ -114,7 +130,7 @@ async function walk(vp, size) {
   flow = '8 パートナー（ザキさん視点）';
   await click(page.locator('#v-partner'), 'ザキさん視点'); await P.locator('.card.tap').first().waitFor(); await shot('partner-list');
   assert.match(await P.locator('#main').innerText(), /MAS-/);
-  await click(P.locator('.card.tap').first(), '案件'); await P.locator('button.btn').first().waitFor(); await shot('partner-case');
+  await click(P.locator('.card.tap').filter({ hasText: 'MAS-' }).first(), '案件');       // あらかじめ割り当て済みのデモ案件（MAT-…）とは別の、いま割り当てた案件 await P.locator('button.btn').first().waitFor(); await shot('partner-case');
   const ptext = await P.locator('#main').innerText(); for (const secret of ['練習不動産管理', 'info@co10', '山田', '架空管理']) assert.ok(!ptext.includes(secret), '漏れ：' + secret);
   const pbtn = (t) => P.locator('button.btn').filter({ hasText: t });
   await click(pbtn('回答する'), '回答する'); await click(P.locator('button.btn').filter({ hasText: '対応できます' }), '対応できます'); await click(P.locator('button.btn.main').filter({ hasText: '回答する' }), '回答する(送信)'); await ptoast(/送りました/); await shot('partner-answered');
@@ -176,6 +192,17 @@ async function walk(vp, size) {
 await walk('390', { width: 390, height: 844 });
 await walk('1440', { width: 1440, height: 900 });
 
+// ---- 新しい保存領域で、単独のパートナーページだけを開いても、あらかじめ割り当てたデモ案件が見える ----
+{
+  const ctx0 = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'ja-JP' });
+  const p0 = await ctx0.newPage(); const e0 = []; p0.on('pageerror', (e) => e0.push(e.message)); await p0.goto(URL_PARTNER); await p0.locator('.card.tap').first().waitFor({ timeout: 8000 });
+  const tx = await p0.locator('#main').innerText(); assert.match(tx, /MAT-20261205-001/); assert.ok(!/まだ割り当てられた案件はありません|シート「/.test(tx)); assert.match(tx, /回答/);
+  const sh0 = 'standalone-fresh-partner.png'; await p0.screenshot({ path: join(SHOTS, sh0) }); report.shots.push(sh0); assert.deepEqual(e0, []);
+  // ザキさん視点（管理画面の切り替え）も、新しい状態で案件がある
+  const ctx1 = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ja-JP' }); const a0 = await ctx1.newPage(); await a0.goto(URL_ADMIN); await a0.waitForTimeout(600);
+  await a0.locator('#v-partner').click(); const pf = a0.frameLocator('#f-partner'); await pf.locator('.card.tap').first().waitFor({ timeout: 8000 }); assert.match(await pf.locator('#main').innerText(), /MAT-20261205-001/); await ctx1.close();
+  await ctx0.close(); report.freshStandaloneSeeded = true;
+}
 // ---- パートナー（ザキさん）を iPhone の設定（タッチ・iOSのUA）で：単独のパートナーページで、各操作のタップ数と画面の移り変わりを数える ----
 {
   const { devices } = require('playwright');

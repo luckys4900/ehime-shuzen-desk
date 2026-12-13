@@ -48,7 +48,7 @@ export function createWorld() {
   // 初期データ（demo/seed.js：本物の関数で作る架空データ）。操作者は管理者
   vm.runInThisContext(read('demo/seed.js'));
   A.setUser('demo-owner@example.com');          // seed.js は ADMIN_EMAILS=demo-owner で投入する（投入後に admin@example.com へ置き換える）
-  globalThis.demoSeed(S, A.mock, { partnerSheetId: PARTNER_SHEETS.a });
+  globalThis.demoSeed(S, A.mock, { partnerSheetId: PARTNER_SHEETS.a, noPreassign: true });       // 検証では、デモ用の「あらかじめ割り当て済みの案件」は作らない（割り当ての操作そのものを確かめるため）
   // 協力会社を2社にする：A＝ザキさん、B＝架空設備工業。会社ごとに別のPARTNERスプレッドシート
   const pb = A.mock.book('sheet1'), hd = pb.hdr['協力事業者'], col = (h) => hd.indexOf(h);
   const row = pb.rows['協力事業者'][0];

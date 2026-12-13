@@ -28,7 +28,8 @@ export function buildDemo(out) {
 .demo-banner .sp{flex:1}
 @media (max-width:700px){.demo-banner{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 6px}.demo-banner b,.demo-banner small{grid-column:1/-1}.demo-banner .sp{display:none}.demo-banner button{font-size:11px;padding:2px 4px;line-height:1.25}}`;
   const banner = (switcher) => `<div class="demo-banner" role="region" aria-label="デモの案内"><b>デモ環境：架空データ・送信機能なし</b><small>${LABEL_ONE_BROWSER}</small>${switcher ? '<span class="sp"></span><button id="v-admin" aria-pressed="true">管理者（オーナー）視点</button><button id="v-partner" aria-pressed="false">ザキさん視点（パートナー）</button>' : '<span class="sp"></span>'}<button id="demo-reset">デモを最初からやり直す</button></div>`;
-  const resetJs = `document.getElementById('demo-reset').onclick=function(){if(confirm('デモのデータを最初の状態に戻します。よろしいですか？'))__demo.reset();};`;
+  // confirm() は表示先によっては使えないため、2回押しで確認する（1回目で文言が変わり、5秒以内にもう一度押すと戻す）
+  const resetJs = `(function(){var b=document.getElementById('demo-reset'),t=b.textContent,arm=0,tm;b.onclick=function(){if(arm){clearTimeout(tm);__demo.reset();return;}arm=1;b.textContent='もう一度押すと最初の状態に戻します';tm=setTimeout(function(){arm=0;b.textContent=t;},5000);};})();`;
   const head = (t) => `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${t}</title><style>${css}</style></head>`;
   // ---- 管理（オーナー）：外側のページに、管理画面とパートナー画面を iframe（srcdoc）で入れる。視点は切り替えられる ----
   const adminInner = adminHtml.replace('<body>', '<body><script>window.__DEMO__=true;window.google={script:{run:parent.__demo.makeRun()}};</script>');

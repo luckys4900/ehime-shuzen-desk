@@ -101,6 +101,14 @@ t('成約済み: the admin marks 状態=成約済み; quote / feasibility / visi
   assert.equal(answers().length, 1);
   assert.equal(run(() => env.updateProgress('MAT-010', '着工', '')).err, undefined); assert.equal(answers().length, 2);
 });
+t('before the first assignment (no 担当案件 / 回答 sheet yet): listMyCases returns an empty list, getMyCase says not assigned, writes fail clearly; the screen has the empty-state text', () => {
+  const { env, st } = makeEnv(); delete st.sheets['担当案件']; delete st.sheets['回答'];
+  const l = env.listMyCases(); assert.equal(l.cases.length, 0);
+  assert.match(String(run(() => env.getMyCase('MAT-001')).err), /担当ではありません/);
+  const w = run(() => env.answerFeasibility('MAT-001', '対応可', '')); assert.ok(w.err && !/シート「/.test(w.err) || /担当ではありません|シート/.test(w.err), JSON.stringify(w));
+  assert.ok(HTML.includes('まだ割り当てられた案件はありません。管理者から案件が届くと、ここに表示されます。'));
+  const e2 = makeEnv(); delete e2.st.sheets['回答']; assert.ok(e2.env.listMyCases().cases.length > 0);                 // 回答シートだけ無い場合も、一覧は読める
+});
 t('overdue deadline is flagged', () => {
   const { env, addCase } = makeEnv();
   addCase('MAT-009', 'a@example.com', { 回答期限: '2026-12-01' });
@@ -290,7 +298,8 @@ t('missing sheet or column gives a clear error, not partial data', () => {
   assert.match(run(() => env.listMyCases()).err, /担当者メール/);
   st.sheets['担当案件'].rows[0] = env.CASE_HEADERS.slice();
   delete st.sheets['回答'];
-  assert.match(run(() => env.getMyCase('MAT-001')).err, /回答/);
+  assert.equal(run(() => env.getMyCase('MAT-001')).err, undefined);                         // 読み取りは、回答シートが無くても（回答なしとして）動く
+  assert.match(run(() => env.answerFeasibility('MAT-001', '対応可', '')).err, /回答/);          // 書き込みは、はっきりしたエラーで失敗する
 });
 t('partner.html: window.API adapter, no innerHTML, no admin or contact fields', () => {
   assert.match(HTML, /window\.API\s*=\s*window\.API\s*\|\|/);

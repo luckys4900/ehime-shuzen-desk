@@ -77,7 +77,7 @@ window.API = window.API || {
     call('listMyCases').then(function (r) {
       state.cases = r.cases; state.today = r.today;
       var box = el('div');
-      if (!r.cases.length) box.appendChild(el('p', { text: '担当案件はありません。' }));
+      if (!r.cases.length) box.appendChild(el('p', { text: 'まだ割り当てられた案件はありません。管理者から案件が届くと、ここに表示されます。' }));
       r.cases.forEach(function (c) {
         var card = el('button', { class: 'card tap', type: 'button', on: { click: function () { showCase(c.caseNo); } } }, [
           el('div', { class: 'row' }, [el('span', { class: 'no', text: c.caseNo }), el('span', { class: 'badge' + (c.needsAnswer || (!c.closed && /待ち/.test(c.status)) ? ' urgent' : ''), text: c.status })]),

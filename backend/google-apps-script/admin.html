@@ -229,7 +229,7 @@ function messagePanel(c, ch, reload) {
   var mode = state.ai && state.ai.mode, pcMode = mode === 'pc_claude_code', aiOn = !!(state.ai && state.ai.enabled);
   var passedBefore = m.state !== '合格' && m.history.some(function (x) { return x.state === '合格'; });
   if (m.status === 'unaudited' || m.status === 'reaudit') {
-    var way = h('div', { class: 'status warn', role: 'note' }, h('div', null, h('b', { text: '直した文面は、監査に通るまで承認できません。' }), h('div', { text: '次のどれかを選びます。' }),
+    var way = h('div', { class: 'status warn', role: 'note' }, h('div', null, h('b', { text: '直した文面は、監査に通るまで承認できません。' }), h('div', { class: 'muted', text: '「未監査」＝まだ監査を受けていない版（直した直後の版）。「要再監査」＝直したため、前の版の承認が無効になったことを表します。' }), h('div', { text: '次のどれかを選びます。' }),
       h('ul', { class: 'plain' },
         h('li', { text: '直す前に合格していた版があれば、「元の合格版に戻す」で戻せます（合格のまま、承認だけ改めて行います）。' }),
         h('li', { text: 'PC・Claude Code方式なら、「監査を依頼」で、PCのClaude Codeに監査だけを頼めます。' }),
@@ -316,9 +316,8 @@ function prospectCard(c, reload, opts) {
   CHS.forEach(function (ch) { tabs.appendChild(h('button', { role: 'tab', 'data-ch': ch, 'aria-selected': 'false', text: CH[ch] + (c.messages[ch] ? '' : '（なし）'), onclick: function () { show(ch); } })); });
   card.appendChild(tabs); card.appendChild(panel); show(cur);
   if (!c.blocked) {
-    card.appendChild(h('h3', { text: 'この会社の扱い（保留・除外）／表示中の文面の承認' }));
+    card.appendChild(h('h3', { text: 'この会社の扱い（保留・除外）' }));
     card.appendChild(h('div', { class: 'row' },
-      h('button', { class: 'grow', text: '表示中（' + CH[cur] + '）の文面を承認', onclick: function () { act(call('adminApprove', c.id, cur), '承認しました', reload); } }),
       h('button', { class: 'grow', text: '保留（14日）', onclick: function () { act(call('adminHold', c.id), '保留にしました', reload); } }),
       h('button', { class: 'grow danger', text: '除外', onclick: function () { excludeSheet(c, reload); } })));
   }
@@ -677,21 +676,23 @@ SCREENS.setup = function () {
         var MD = { manual: '手動編集方式（既定）：文面は自分で直します。AIは使いません。直した文面を監査する手段はないため、直す前に合格していた版に戻すことができます。', pc_claude_code: 'PC・Claude Code方式：修正と監査を「依頼」として登録し、自分のパソコンのClaude Codeが処理します。この画面の費用はかかりません。処理された結果は取り込むだけで、承認は自分で行います。', cloud_api: 'クラウドAI方式：この画面からAIが修正・監査します。現在は使えません（APIキー未登録）。実接続未確認（模擬テストのみ）。' };
         var mdNote = h('p', { class: 'muted', text: MD[md.value] || '' }); md.onchange = function () { mdNote.textContent = MD[md.value] || ''; }; box.appendChild(mdNote);
         box.appendChild(h('button', { class: 'primary block', style: 'margin-top:8px', text: '方式を保存', onclick: function () { save('AI_EXEC_MODE', md.value); } }));
-        box.appendChild(h('h3', { text: 'クラウドAI方式（実接続未確認（模擬テストのみ））' }));
-        var k = textInput('password', '', 'sk-ant-…'); box.appendChild(field('APIキー（書き込み専用。保存すると二度と表示されません）', k));
-        box.appendChild(h('p', { class: 'muted', text: 'キー：' + (u0.keySet ? '設定済み' : '未設定') }));
-        box.appendChild(h('button', { class: 'block', text: 'キーを保存（書き込み専用）', onclick: function () { act(call('adminSaveApiKey', k.value), '保存しました（値は表示しません）', function () { k.value = ''; render(); }); } }));
+        var cloud = h('details', null, h('summary', { text: 'クラウドAI方式の設定（' + (u0.keySet ? '設定済み' : '現在は使えません・開かなくて大丈夫です') + '）' })); if (u0.keySet) cloud.open = true;
+        cloud.appendChild(h('h3', { text: 'クラウドAI方式（実接続未確認（模擬テストのみ））' }));
+        var k = textInput('password', '', 'sk-ant-…'); cloud.appendChild(field('APIキー（書き込み専用。保存すると二度と表示されません）', k));
+        cloud.appendChild(h('p', { class: 'muted', text: 'キー：' + (u0.keySet ? '設定済み' : '未設定') }));
+        cloud.appendChild(h('button', { class: 'block', text: 'キーを保存（書き込み専用）', onclick: function () { act(call('adminSaveApiKey', k.value), '保存しました（値は表示しません）', function () { k.value = ''; render(); }); } }));
         var c1 = textInput('text', '', 'yyyy/MM/dd'), c2 = textInput('text', '', 'yyyy/MM/dd'), rb = textInput('number', ''), rd = textInput('text', '', 'yyyy/MM/dd');
-        box.appendChild(h('h3', { text: 'オーナーの確認（31日以内に両方が必要）' }));
-        box.appendChild(field('自動補充オフ確認の日付', c1)); box.appendChild(field('月額利用上限（spend limit）設定確認の日付', c2));
-        box.appendChild(field('実残高（円）：Console > Billing > Promotional credits で確認した値', rb)); box.appendChild(field('その確認日', rd));
-        box.appendChild(h('button', { class: 'block', style: 'margin-top:8px', text: '確認と実残高を保存', onclick: function () { var jobs = [['AI_CHECK_AUTORELOAD_OFF_DATE', c1.value], ['AI_CHECK_SPEND_LIMIT_DATE', c2.value], ['AI_REAL_BALANCE_YEN', rb.value], ['AI_REAL_BALANCE_DATE', rd.value]].filter(function (x) { return x[1]; }); jobs.reduce(function (p, x) { return p.then(function (r) { return r && r.ok === false ? r : call('adminSaveSetting', x[0], x[1]); }); }, Promise.resolve()).then(function (r) { if (r && r.ok === false) toast(r.message, true); else { toast('保存しました'); render(); } }); } }));
+        cloud.appendChild(h('h3', { text: 'オーナーの確認（31日以内に両方が必要）' }));
+        cloud.appendChild(field('自動補充オフ確認の日付', c1)); cloud.appendChild(field('月額利用上限（spend limit）設定確認の日付', c2));
+        cloud.appendChild(field('実残高（円）：Console > Billing > Promotional credits で確認した値', rb)); cloud.appendChild(field('その確認日', rd));
+        cloud.appendChild(h('button', { class: 'block', style: 'margin-top:8px', text: '確認と実残高を保存', onclick: function () { var jobs = [['AI_CHECK_AUTORELOAD_OFF_DATE', c1.value], ['AI_CHECK_SPEND_LIMIT_DATE', c2.value], ['AI_REAL_BALANCE_YEN', rb.value], ['AI_REAL_BALANCE_DATE', rd.value]].filter(function (x) { return x[1]; }); jobs.reduce(function (p, x) { return p.then(function (r) { return r && r.ok === false ? r : call('adminSaveSetting', x[0], x[1]); }); }, Promise.resolve()).then(function (r) { if (r && r.ok === false) toast(r.message, true); else { toast('保存しました'); render(); } }); } }));
         var sets = textInput('number', u0.setsLimit || 5), cap2 = textInput('number', u0.capYen || 2000), rate = textInput('number', u0.rate || 150);
-        box.appendChild(field('1日のセット数（書き直し＋再監査＝1セット）', sets)); box.appendChild(field('月の上限（円・暦月でUTC）', cap2)); box.appendChild(field('1ドルあたりの円', rate));
-        box.appendChild(h('button', { class: 'block', style: 'margin-top:8px', text: '上限を保存', onclick: function () { act(call('adminSaveSetting', 'AI_DAILY_SETS', sets.value).then(function (x) { return x && x.ok === false ? x : call('adminSaveSetting', 'AI_MONTHLY_CAP_YEN', cap2.value); }).then(function (x) { return x && x.ok === false ? x : call('adminSaveSetting', 'AI_JPY_PER_USD', rate.value); }), '保存しました', render); } }));
-        box.appendChild(h('div', { class: 'card' }, h('p', null, h('b', { text: '実残高：' }), u0.realBalanceYen === null || u0.realBalanceYen === undefined ? '未入力（Console で確認して入力）' : yen(u0.realBalanceYen) + '（確認日 ' + u0.realBalanceDate + '）'),
+        cloud.appendChild(field('1日のセット数（書き直し＋再監査＝1セット）', sets)); cloud.appendChild(field('月の上限（円・暦月でUTC）', cap2)); cloud.appendChild(field('1ドルあたりの円', rate));
+        cloud.appendChild(h('button', { class: 'block', style: 'margin-top:8px', text: '上限を保存', onclick: function () { act(call('adminSaveSetting', 'AI_DAILY_SETS', sets.value).then(function (x) { return x && x.ok === false ? x : call('adminSaveSetting', 'AI_MONTHLY_CAP_YEN', cap2.value); }).then(function (x) { return x && x.ok === false ? x : call('adminSaveSetting', 'AI_JPY_PER_USD', rate.value); }), '保存しました', render); } }));
+        cloud.appendChild(h('div', { class: 'card' }, h('p', null, h('b', { text: '実残高：' }), u0.realBalanceYen === null || u0.realBalanceYen === undefined ? '未入力（Console で確認して入力）' : yen(u0.realBalanceYen) + '（確認日 ' + u0.realBalanceDate + '）'),
           h('p', null, h('b', { text: 'システム内推定使用額（請求額ではない）：' }), '今月 約' + yen(u0.monthCostYen) + (u0.estUsedSinceYen === null || u0.estUsedSinceYen === undefined ? '' : '／確認日以降 約' + yen(u0.estUsedSinceYen))),
           h('p', null, h('b', { text: 'システム内推定残高（推定）：' }), u0.estBalanceYen === null || u0.estBalanceYen === undefined ? '—' : '約' + yen(u0.estBalanceYen)), h('p', { class: 'muted', text: '実残高はConsoleで確認してください。自動補充はオフのままにします。自動の再試行・自動の切り替えはしません。' + (u0.stopReason ? '　停止中：' + u0.stopReason : '') })));
+        box.appendChild(cloud);
       }
       root.appendChild(box);
     });

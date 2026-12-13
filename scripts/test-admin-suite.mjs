@@ -607,7 +607,8 @@ export function runAdminTests(t0, assert) {
     const nx = x.J(x.env.adminHome()).next; assert.ok(nx.some((n) => n.label === 'パートナーの提示額を確認して見積にする' && n.screen === 'cases' && n.count === 1));
     x.env.adminQuote(no, 480000); k = x.J(x.env.adminCases()).items[0]; assert.equal(k.proposedQuote, null); assert.notEqual(k.next, '提示額を確認して見積にする'); assert.ok(!x.J(x.env.adminHome()).next.some((n) => /提示額/.test(n.label)));
     const html = readFileSync(new URL('../backend/google-apps-script/admin.html', import.meta.url), 'utf8');
-    for (const s of ['提示額を確認して見積にする', '先に見積を記録してください（成約は、記録した見積に対して行います）', '見積に採用済み：', '取り込み待ちのパートナー回答', '入金が \' + yen(-f.diff) + \' 少ない', '@media (max-width:520px){header.top .who{display:none}}', 'root.insertBefore(bulkRow(), list)', '表示中（\' + CH[cur] + \'）の文面を承認']) assert.ok(html.includes(s), s);
+    for (const s of ['提示額を確認して見積にする', '先に見積を記録してください（成約は、記録した見積に対して行います）', '見積に採用済み：', '取り込み待ちのパートナー回答', '入金が \' + yen(-f.diff) + \' 少ない', '@media (max-width:520px){header.top .who{display:none}}', 'root.insertBefore(bulkRow(), list)']) assert.ok(html.includes(s), s);
+    assert.ok(!html.includes('表示中（') && !html.includes('この会社の扱い（保留・除外）／'), 'V3-M1: 会社カードの承認ボタンは無い'); assert.ok(html.includes("text: 'この会社の扱い（保留・除外）'"));
     assert.equal(x.J(x.env.adminWon(no, 480000, '')).ok, true);                                                       // 見積があれば成約できる（サーバーは、見積なしの成約を元から拒否している）
     const y = fresh(); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const n2 = caseOf(y); assert.equal(y.J(y.env.adminWon(n2, 100000, '')).ok, false);
     const z = seeded(); z.env.adminEnqueueRevision('C-0001', 'email', '直して'); assert.equal(z.J(z.env.adminRevisionQueue()).items[0].companyName, '架空管理株式会社');

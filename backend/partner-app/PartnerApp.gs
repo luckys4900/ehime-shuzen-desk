@@ -50,8 +50,9 @@ function openBook_() {
   if (!id) fail_('パートナー用シートが設定されていません。管理者にお問い合わせください。');
   return SpreadsheetApp.openById(id);
 }
-function readTable_(name, headers) {
+function readTable_(name, headers, optional) {
   var sh = openBook_().getSheetByName(name);
+  if (!sh && optional) return { sheet: null, head: [], rows: [] };       // 読み取りだけ：最初の割り当ての前は、シートがまだ無い（案件なしとして扱う）
   if (!sh) fail_('シート「' + name + '」がありません。管理者にお問い合わせください。');
   var values = sh.getDataRange().getValues();
   var head = (values[0] || []).map(function (h) { return String(h).trim(); });
@@ -122,11 +123,11 @@ function checkAmount_(v) {
 // ---- 読み取り（本人の担当案件だけ） -------------------------------------------------------------------------
 
 function myCaseRows_(email) {
-  var t = readTable_(CASE_SHEET, CASE_HEADERS);
+  var t = readTable_(CASE_SHEET, CASE_HEADERS, true);
   return t.rows.filter(function (r) { return str_(r['担当者メール']).toLowerCase() === email && str_(r['案件番号']); });
 }
 function myAnswers_(email, caseNo, table) {
-  var t = table || readTable_(ANSWER_SHEET, ANSWER_HEADERS);
+  var t = table || readTable_(ANSWER_SHEET, ANSWER_HEADERS, true);
   return t.rows.filter(function (r) { return str_(r['案件番号']) === caseNo && str_(r['回答者メール']).toLowerCase() === email; })
     .map(function (r) {
       return { id: str_(r['回答ID']), kind: str_(r['種別']), value: str_(r['値']), amount: r['金額'] === '' ? null : Number(r['金額']), date: dateStr_(r['日付']),
@@ -194,7 +195,7 @@ function summary_(row, answers) {
 
 function listMyCases() {
   var email = requirePartner_();
-  var ans = readTable_(ANSWER_SHEET, ANSWER_HEADERS).rows;
+  var ans = readTable_(ANSWER_SHEET, ANSWER_HEADERS, true).rows;
   var list = myCaseRows_(email).map(function (r) {
     var no = str_(r['案件番号']);
     var mine = ans.filter(function (a) { return str_(a['案件番号']) === no && str_(a['回答者メール']).toLowerCase() === email; })
