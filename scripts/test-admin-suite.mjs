@@ -472,7 +472,7 @@ export function runAdminTests(t0, assert) {
     const rv = x.J(x.env.adminSetConsent('R-00001', false)); assert.equal(rv.partnerSheetUpdated, true); assert.match(rv.note, /共有設定/); assert.equal(x.rowsOf('担当案件', PARTNER_SHEET)[0]['写真フォルダURL'], ''); assert.equal(x.rowsOf('案件')[0]['顧客同意(共有)'], '');
     x.env.adminSetConsent('R-00001', true); assert.equal(x.rowsOf('担当案件', PARTNER_SHEET)[0]['写真フォルダURL'].startsWith('https://'), true);
     // 完了・失注で閉じる → パートナーの回答は取り込まれない
-    x.env.adminQuote(no, 1200000); x.env.adminWon(no, 1200000, '2026/12/12'); assert.equal(partnerState(x, no), '回答待ち');
+    x.env.adminQuote(no, 1200000); x.env.adminWon(no, 1200000, '2026/12/12'); assert.equal(partnerState(x, no), '成約済み');
     assert.equal(x.J(x.env.adminCompleted(no)).ok, true); assert.equal(partnerState(x, no), '完了');
     partnerRow(x, { 回答ID: 'LATE-1', 案件番号: no, 種別: '報告', 値: '質問', メモ: '完了後の連絡' }); const pr = x.J(x.env.adminPullPartner()); assert.equal(pr.imported, 0); assert.match(pr.details[0].error, /受付不可（成約済み）/);
     assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === 'パートナー用シートの状態' && h['変更後'] === '完了'));
@@ -563,6 +563,42 @@ export function runAdminTests(t0, assert) {
     assert.equal(x.J(x.env.adminFeeCreate(no)).error, 'completion_required');                                         // 管理者の確認前は、報酬を作れない
     assert.equal(x.J(x.env.adminCompleted(no)).ok, true); assert.equal(x.rowsOf('案件')[0]['営業段階'], '施工完了'); assert.ok(x.rowsOf('案件')[0]['完了（completed_at）']);
     assert.equal(x.J(x.env.adminFeeCreate(no)).ok, true); assert.equal(x.J(x.env.adminCases()).items[0].partnerCompleted, false);
+  });
+  t('v2-m1 one sheet per partner: adminAddPartnerSheet rejects a sheet already registered to another partner; with PARTNER_SHEETS set the default PARTNER_SHEET_ID is never used (unmapped partner: clear error, nothing written)', () => {
+    const x = fresh(); assert.equal(x.J(x.env.adminAddPartnerSheet('A社', 'a@example.com', 'abcdefghij1234')).ok, true);
+    const d = x.J(x.env.adminAddPartnerSheet('B社', 'b@example.com', 'https://docs.google.com/spreadsheets/d/abcdefghij1234/edit')); assert.equal(d.ok, false); assert.equal(d.error, 'duplicate_sheet'); assert.match(d.message, /A社/);
+    assert.equal(x.J(x.env.adminAddPartnerSheet('A社（更新）', 'a@example.com', 'abcdefghij1234')).ok, true);                      // 同じパートナー自身の更新は可
+    const y = fresh({ partnerSheets: ['psheet-0000000002'] }); y.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(y); addPartner(y);
+    y.mock.seedRow('協力事業者', { 受付日時: '2026/12/02 10:00:00', 受付番号: 'PTN-20261202-001', '会社名・屋号': 'B社', メールアドレス: 'b@example.com', 状態: 'GREEN' });
+    y.props.PARTNER_SHEETS = JSON.stringify({ 'partner@example.com': PARTNER_SHEET }); y.props.PARTNER_SHEET_ID = PARTNER_SHEET;          // B は対応に無い（既定のシートが残っている）
+    const r = y.J(y.env.adminAssign(no, 'PTN-20261202-001', '', '要', '')); assert.equal(r.ok, false); assert.equal(r.error, 'partner_sheet'); assert.match(r.message, /登録されていません/);
+    assert.equal(y.env.partnerSheetFor_('b@example.com'), ''); assert.equal(y.rowsOf('案件')[0]['施工パートナーID'], '');
+    assert.ok(!(() => { try { return y.rowsOf('担当案件', PARTNER_SHEET); } catch (e) { return []; } })().some((q) => q['担当者メール'] === 'b@example.com'));
+    // 設定を直接書き換えて、2つのメールを同じシートに対応させても（p7-a）、取り込みも割り当ても拒否する
+    const w = fresh({ partnerSheets: ['psheet-0000000002'] }); w.env.addCompany_({ 法人名: '架空管理株式会社' }); const nw = caseOf(w); addPartner(w);
+    w.mock.seedRow('協力事業者', { 受付日時: '2026/12/02 10:00:00', 受付番号: 'PTN-20261202-001', '会社名・屋号': 'B社', メールアドレス: 'b@example.com', 状態: 'GREEN' });
+    assert.equal(w.J(w.env.adminSaveSetting('PARTNER_SHEETS', JSON.stringify({ 'partner@example.com': PARTNER_SHEET, 'b@example.com': PARTNER_SHEET }))).ok, false);
+    w.props.PARTNER_SHEETS = JSON.stringify({ 'partner@example.com': PARTNER_SHEET, 'b@example.com': PARTNER_SHEET });
+    assert.match(w.J(w.env.adminAssign(nw, 'PTN-20261202-001', '', '要', '')).message, /複数のパートナー/);
+    const z = fresh(); z.props.PARTNER_SHEET_ID = PARTNER_SHEET; assert.equal(z.env.partnerSheetFor_('x@example.com'), PARTNER_SHEET);             // PARTNER_SHEETS が無い古い設定だけ、既定が使われる
+  });
+  t('v2-m2 area / masks: only a plausible 町名 is kept (else only 市町); kanji-numeral phones, アットマーク emails and room numbers are masked', () => {
+    const area = (free, addr = '') => { const x = fresh(); return x.env.safeArea_(addr, free, ['山田', '架空']); };
+    assert.equal(area('', '愛媛県松山市道後湯之町1-2'), '松山市道後湯之町'); assert.equal(area('松山市 山田太郎方'), '松山市'); assert.equal(area('田村花子の家の近く'), ''); assert.equal(area('今治市グランメゾン101号室'), '今治市');
+    assert.equal(area('松山市道後'), '松山市道後'); assert.equal(area('東京都港区三田'), '港区三田'); assert.equal(area('港区三田'), ''); assert.equal(area(''), ''); assert.equal(area('松山市鈴木様宅'), '松山市');
+    const x = fresh(), m = (s) => x.env.maskPii_(s, []);
+    for (const [src, bad] of [['電話 〇九〇の一二三四の五六七八 まで', '一二三四'], ['メールは yamada アットマーク example.com', 'yamada'], ['架空ハイツ 203号室 の雨漏り', '203'], ['Room 305 の水漏れ', '305'], ['〇九〇一二三四五六七八', '五六七八']]) assert.ok(!m(src).includes(bad), src + ' → ' + m(src));
+    assert.equal(m('外壁の塗装と屋根の点検、築20年'), '外壁の塗装と屋根の点検、築20年');
+  });
+  t('v2-m4 admin side: after a work start is recorded, a partner 施工日程 does not overwrite 着工（work_start_at）(history only); dates more than a year ahead are rejected; 成約 writes 状態=成約済み', () => {
+    const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); const no = caseOf(x); setupPartner(x); x.env.adminAssign(no, 'PTN-20261201-001', '', '不要', '');
+    x.env.adminQuote(no, 1000000); x.env.adminWon(no, 1000000, '2026/12/12'); assert.equal(partnerState(x, no), '成約済み');
+    const day = (n) => x.env.dayStr_(new Date(Date.now() + n * 86400000));
+    partnerRow(x, { 回答ID: 'ANS-S-0001', 案件番号: no, 種別: '施工日程', 値: day(10), 日付: day(10) }); assert.equal(x.J(x.env.adminPullPartner()).imported, 1);
+    const first = x.rowsOf('案件')[0]['着工（work_start_at）']; assert.ok(first);
+    partnerRow(x, { 回答ID: 'ANS-S-0002', 案件番号: no, 種別: '施工日程', 値: day(30), 日付: day(30) }); assert.equal(x.J(x.env.adminPullPartner()).imported, 1);
+    assert.equal(String(x.rowsOf('案件')[0]['着工（work_start_at）']), String(first)); assert.ok(x.rowsOf('判断履歴').some((h) => h['項目'] === 'パートナー提示の施工日程' && h['変更後'].includes(day(30))));
+    partnerRow(x, { 回答ID: 'ANS-S-0003', 案件番号: no, 種別: '施工日程', 値: day(900), 日付: day(900) }); const r = x.J(x.env.adminPullPartner()); assert.equal(r.imported, 0); assert.match(r.details[0].error, /開始日が不正/);
   });
   t('M3 the partner sheet gets only allowlisted, masked text before consent: unreadable 物件エリア is left EMPTY; phone with ー, kanji-numeral addresses, LINE IDs and 様／様方 names are masked', () => {
     const x = fresh(); x.env.addCompany_({ 法人名: '架空管理株式会社' }); setupPartner(x);

@@ -153,6 +153,9 @@ function ownerShareAddress_() {
 function needsSiteVisit_(row) { return /^(要|必要|あり|はい|yes|y|○|〇|true)/i.test(str_(row['現地調査の要否'])); }
 /** 状態の表記ゆれ（全角・前後の空白）を吸収して照合する。管理側が 担当案件 の「状態」にこれらの値を入れると、書き込みはすべて拒否される */
 function normState_(v) { var s = str_(v); try { s = s.normalize('NFKC'); } catch (e) { /* 古い環境では正規化なし */ } return s.replace(/\s+/g, ''); }
+/** 管理者が成約を記録すると、状態が「成約済み」になる（閉じてはいない）。見積と対応可否・現地確認日は、もう変えられない */
+function isWonByAdmin_(row) { return normState_(row['状態']) === '成約済み'; }
+var WON_LOCKED_KINDS_ = ['対応可否', '現地確認日', '見積'];
 function isClosedByAdmin_(row) { return CLOSED_STATES.indexOf(normState_(row['状態'])) >= 0; }
 /** 画面の版。自分の回答の件数＋最後の回答ID＋（あれば）担当案件の任意列「更新日時」。古い画面からの上書きを検出する */
 function versionOf_(row, answers) {
@@ -170,6 +173,7 @@ function areaOnly_(v) {
 function progressOf_(row, answers) {
   var f = latest_(answers, '対応可否'), done = latest_(answers, '完了');
   if (isClosedByAdmin_(row)) return { label: '終了', next: 'この案件は終了しました。', actions: [], closed: true, urgent: false };
+  if (isWonByAdmin_(row)) return done ? { label: '完了報告済み', next: '完了を報告しました。管理者の確認をお待ちください。', actions: ['report'], closed: false, urgent: false } : { label: '施工中（成約済み）', next: '成約済みのため見積は変更できません。作業の進み具合を更新し、終わったら完了報告をしてください。', actions: ['progress', 'complete', 'schedule', 'report'], closed: false, urgent: false };
   if (!f) return { label: '回答待ち', next: '対応できるか回答してください。', actions: ['answer', 'report'], closed: false, urgent: true };
   if (f.value === '対応不可') return { label: '対応不可', next: '回答済みです。管理者からの連絡をお待ちください。', actions: ['report'], closed: false, urgent: false };
   if (done) return { label: '完了報告済み', next: '完了を報告しました。管理者の確認をお待ちください。', actions: ['report'], closed: false, urgent: false };
@@ -278,6 +282,7 @@ function append_(email, caseNo, kind, f, opts) {
         return getMyCase(no);   // 再送：すでに受け付け済み。重複して書かない
       }
     }
+    if (isWonByAdmin_(row) && WON_LOCKED_KINDS_.indexOf(kind) >= 0) fail_('成約済みのため見積は変更できません。');
     checkOrder_(kind, answers);
     if (kind !== '報告' && opts.expectedVersion !== undefined && opts.expectedVersion !== null && opts.expectedVersion !== '' && String(opts.expectedVersion) !== versionOf_(row, answers)) {
       fail_('他の更新があります。再読み込みしてください');

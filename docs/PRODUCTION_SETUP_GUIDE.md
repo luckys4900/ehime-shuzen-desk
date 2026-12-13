@@ -236,7 +236,7 @@ URLは、リポジトリやチャットに貼らないでください（①は�
 | `OUTREACH_APPROVERS`・`OUTREACH_FROM_EMAIL`・`OUTREACH_FROM_ALIASES` | 承認者・送信元（通常は不要。ログイン中のアカウントが承認者になる） | 任意 |
 | `OUTREACH_DAILY_CAP`（既定5）・`OUTREACH_DEDUPE_DAYS`（既定90）・`OUTREACH_ADDRESS_DAILY_CAP`・`APPROVAL_VALID_DAYS`（既定30） | 上限 | 任意 |
 | `ADMIN_CASE_PREFIX`（既定 `MAS`） | 営業の返信から作る案件の番号の頭 | 任意 |
-| `PARTNER_SHEETS`（`{"メール":"シートID"}`）／`PARTNER_SHEET_ID` | パートナー用シート | 必須（パートナーを使うとき） |
+| `PARTNER_SHEETS`（`{"メール":"シートID"}`） | パートナー用シート（初期設定の画面で、名前・メール・シートのURLを入れて追加します。同じシートを2社に登録できません。管理側は `PARTNER_SHEET_ID` を使いません） | 必須（パートナーを使うとき） |
 | `AI_EXEC_MODE`（`manual`／`pc_claude_code`／`cloud_api`、既定 `manual`）・`ANTHROPIC_API_KEY`（書き込み専用）・`AI_DAILY_SETS`（5）・`AI_MONTHLY_CAP_YEN`（2000）・`AI_JPY_PER_USD`（150）・確認日・実残高 | クラウドAI方式のとき（**実接続未確認**）。それ以外は触らない | 任意 |
 | `SEQ_*`・`RATE_ALERT_COUNT_*` | 自動。**触らない・消さない** | 自動 |
 

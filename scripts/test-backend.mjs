@@ -117,6 +117,7 @@ export function makeEnv(opts = {}) {
   };
   vm.createContext(env);
   vm.runInContext(readFileSync(new URL('../backend/google-apps-script/Code.gs', import.meta.url), 'utf8'), env);
+  if (!opts.noAdminRole) env.requireRole_ = () => 'owner@example.com';       // この試験環境は管理プロジェクトの役を演じる（公開受付プロジェクトには requireRole_ が無く、guardAdmin_ はすべて拒否する）
   // 営業台帳導入後の状態（既定）か、導入前の古い台帳（bare）かを用意する
   hdr['案件'] = opts.bare ? LEGACY_CASE_HEADERS.slice() : env.CASE_HEADERS.slice();
   hdr['協力事業者'] = opts.bare ? LEGACY_PARTNER_HEADERS.slice() : env.PARTNER_HEADERS.slice();
@@ -546,6 +547,11 @@ t('M-06 phone numbers (and leading-zero digit strings) keep their leading 0 as t
   env.addCompany_({ 法人名: '法人番号テスト', 法人番号: '0123456789012' });
   assert.strictEqual(rows['法人'][0][env.COMPANY_HEADERS.indexOf('法人番号')], '0123456789012');
   assert.ok(rows['案件'][0].some((v) => v instanceof Date));                                    // 受付日時は日時セルになる（購読側は Date を扱う）
+});
+t('guardAdmin_ is deny-by-default: in the intake project (no requireRole_) every guarded public function is refused', () => {
+  const { env } = makeEnv({ noAdminRole: true });
+  for (const fn of ['setupSales', 'sbApprove', 'sbHold', 'sbExclude', 'sbDraft', 'sbPhone', 'sbToday']) if (typeof env[fn] === 'function') assert.throws(() => env[fn]('C-0001'), /管理者用の機能です/, fn);
+  assert.throws(() => env.guardAdmin_(), /管理者用の機能です/);
 });
 t('M-03 a notification failure does not fail the submission: row and photos are kept, メモ gets 通知失敗', () => {
   const { post, rows, files, col, mails } = makeEnv({ mailFails: true });

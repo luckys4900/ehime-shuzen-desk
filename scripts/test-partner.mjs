@@ -93,6 +93,14 @@ t('listMyCases returns only own cases (case-insensitive email), unanswered first
   const other = makeEnv({ email: 'b@example.com' }).env.listMyCases();
   assert.deepEqual(Array.from(other.cases, (c) => c.caseNo), ['MAT-002']);
 });
+t('成約済み: the admin marks 状態=成約済み; quote / feasibility / visit buttons are hidden and refused, execution actions stay; the case is not closed', () => {
+  const { env, st, addCase, answers } = makeEnv(); addCase('MAT-010', 'a@example.com'); yes(env, 'MAT-010'); { const rs = st.sheets['担当案件'].rows; rs[rs.length - 1][rs[0].indexOf('状態')] = '成約済み'; }
+  const c = env.listMyCases().cases.find((x) => x.caseNo === 'MAT-010'); assert.equal(c.closed, false); assert.ok(!c.actions.includes('quote') && !c.actions.includes('answer') && !c.actions.includes('visit')); assert.ok(c.actions.includes('progress') && c.actions.includes('complete'));
+  assert.match(c.nextAction, /成約済みのため見積は変更できません/);
+  for (const fn of [() => env.submitQuote('MAT-010', 480000, ''), () => env.answerFeasibility('MAT-010', '対応可', ''), () => env.setSiteVisitDate('MAT-010', '2026-12-20', '')]) { const r = run(fn); assert.ok(r.err && /成約済みのため見積は変更できません/.test(r.err), JSON.stringify(r)); }
+  assert.equal(answers().length, 1);
+  assert.equal(run(() => env.updateProgress('MAT-010', '着工', '')).err, undefined); assert.equal(answers().length, 2);
+});
 t('overdue deadline is flagged', () => {
   const { env, addCase } = makeEnv();
   addCase('MAT-009', 'a@example.com', { 回答期限: '2026-12-01' });

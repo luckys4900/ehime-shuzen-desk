@@ -31,7 +31,10 @@ export function buildGas(out) {
   const code = readFileSync(join(gas, 'Code.gs'), 'utf8');
   // intake：Code.gs だけ（AdminApp・Sales・admin.html は入れない）
   const review = readFileSync(join(gas, 'Review.gs'), 'utf8');
-  w(join(out, 'intake'), 'Code.gs', code); w(join(out, 'intake'), 'Review.gs', review); w(join(out, 'intake'), 'appsscript.json', j(manifests.intake));
+  const intakeCode = code.replace(/\/\/ @admin-ui-begin[\s\S]*?\/\/ @admin-ui-end\n?/g, '');
+  if (intakeCode === code) throw new Error('admin-ui markers not found in Code.gs');
+  for (const [name, src] of [['Code.gs', intakeCode], ['Review.gs', review]]) if (/HtmlService/.test(src)) throw new Error('intake bundle must not use HtmlService (' + name + ')');
+  w(join(out, 'intake'), 'Code.gs', intakeCode); w(join(out, 'intake'), 'Review.gs', review); w(join(out, 'intake'), 'appsscript.json', j(manifests.intake));
   // admin：doPost/doGet（公開受付の入口）を除いた Code.gs ＋ Sales.gs ＋ AdminApp.gs ＋ admin.html
   const adminCode = code.replace(/\/\/ @intake-entry-begin[\s\S]*?\/\/ @intake-entry-end\n?/, '');
   if (adminCode === code) throw new Error('intake-entry marker not found in Code.gs');

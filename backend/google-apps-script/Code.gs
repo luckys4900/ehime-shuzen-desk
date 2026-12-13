@@ -123,7 +123,7 @@ var REPORT_RESULT = ['継続商談', '見積依頼', '成約', '失注', '保留
 var WAVES = ['1', '2', '3+'];
 
 /** 画面・メニューから呼べる公開関数の最初に置く。管理プロジェクト（requireRole_ がある）では ADMIN だけ通す。公開受付プロジェクトには画面が無いので何もしない */
-function guardAdmin_() { if (typeof requireRole_ === 'function') requireRole_('ADMIN'); }
+function guardAdmin_() { if (typeof requireRole_ !== 'function') throw new Error('管理者用の機能です。この環境（公開受付）では使えません'); requireRole_('ADMIN'); }
 function props_() { return PropertiesService.getScriptProperties(); }
 function prop_(k, dflt) { var v = props_().getProperty(k); return v === null || v === undefined || v === '' ? dflt : v; }
 function json_(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
@@ -1319,10 +1319,13 @@ function maskPii_(text, known) {
     .replace(/https?:\/\/\S+|www\.\S+/gi, '［URL］')
     .replace(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g, '［メール］')
     .replace(/[A-Za-z0-9._\-]+\s*(?:\[at\]|\(at\)|＠|\bat\b)\s*[A-Za-z0-9.\-]+\s*(?:\[dot\]|\(dot\)|\bdot\b)\s*[A-Za-z]{2,}/gi, '［メール］')
+    .replace(/[〇零一二三四五六七八九](?:[のノ\-‐ー－\s]?[〇零一二三四五六七八九]){8,}/g, '［電話番号］')
+    .replace(/[A-Za-z0-9._\-]+\s*(?:アットマーク|あっとまーく|＠マーク|atmark|at\s*mark)\s*[A-Za-z0-9.\-]+/gi, '［メール］')
     .replace(/\+?\d[\d\-‐‑‒–—―－−ー\s().]{7,}\d/g, function (m) { return m.replace(/\D/g, '').length >= 9 ? '［電話番号］' : m; })
     .replace(/〒?\s*\d{3}[-‐‑－−ー]\d{4}/g, '［郵便番号］')
     .replace(new RegExp('[' + KN + ']+\\s*(?:丁目|番地|番(?=[' + KN + '\\d号地]|$)|号)(?:\\s*[' + KN + '\\d]+\\s*(?:番地|番|号)?)*', 'g'), '［番地］')
     .replace(/\d+\s*丁目(?:\s*\d+)?(?:\s*-\s*\d+)*\s*号?|\d+\s*番地?(?:\s*\d+\s*号?)?|\d+-\d+(?:-\d+)?/g, '［番地］')
+    .replace(/(?:\d{1,4}|[一二三四五六七八九十]{1,3})\s*号室|(?:room|ルーム)\s*[#＃]?\s*\d{1,4}|[#＃]\s*\d{2,4}\b/gi, '［部屋番号］')
     .replace(/(?:line|ライン|id|アカウント|insta(?:gram)?|インスタ|twitter|ツイッター|facebook|フェイスブック|skype|スカイプ|tiktok)\s*(?:id|ＩＤ)?\s*[:：=]?\s*@?[A-Za-z0-9._\-]{3,}/gi, '［ID］')
     .replace(/(^|[^A-Za-z0-9._%+\-])@[A-Za-z0-9._]{3,}/g, '$1［ID］')
     .replace(/[぀-ヿー一-鿿A-Za-z・]{1,10}?(?:様方|さん宅|様宅|様|殿|氏|さん)(?![぀-ヿ一-鿿]{3,}はず)/g, '［氏名］');
@@ -2478,6 +2481,7 @@ function showMeetingReportTemplate() {
   ui.alert('商談報告のテンプレート（施工パートナーに LINE で渡す）', meetingReportTemplate_(), ui.ButtonSet.OK);
   return meetingReportTemplate_();
 }
+// @admin-ui-begin（公開受付プロジェクトのビルドからは除く：画面（HtmlService）を使う部分）
 function showMeetingReportImport() {
   guardAdmin_();
   var html = HtmlService.createHtmlOutput(
@@ -2486,6 +2490,7 @@ function showMeetingReportImport() {
   ).setWidth(560).setHeight(480);
   SpreadsheetApp.getUi().showModalDialog(html, '商談報告の取り込み');
 }
+// @admin-ui-end
 function meetingReportFromDialog(companyId, text) { guardAdmin_(); return importMeetingReport_(text, String(companyId || '').trim(), { now: new Date() }); }
 
 /** スプレッドシートを開いたときに「運営メニュー」を出す（エディタの「実行」メニューは名前が _ で終わる関数と引数つきの関数を出せないため、運営者が使う操作は下の run…／show… を使う） */
@@ -2632,6 +2637,7 @@ function setCellByName_(sheet, headers, rowNum, header, value) {
   sheet.getRange(rowNum, headers.indexOf(header) + 1).setValue(value);
 }
 
+// @admin-ui-begin（公開受付プロジェクトのビルドからは除く：画面（HtmlService）を使う部分）
 /** メニュー「リード候補の取込」：貼り付けたCSVを取り込む（テストデータは取り込まない） */
 function showLeadImport() {
   guardAdmin_();
@@ -2641,6 +2647,7 @@ function showLeadImport() {
   ).setWidth(560).setHeight(420);
   SpreadsheetApp.getUi().showModalDialog(html, 'リード候補の取込');
 }
+// @admin-ui-end
 /** ダイアログから呼ばれる：テストデータは常に拒否する */
 function leadImportFromDialog(csvText) { guardAdmin_(); return importLeadsFromCsv_(csvText, { allowTest: false }, new Date()); }
 
@@ -3691,6 +3698,7 @@ function sbPartnerAnswer(id, result, memo) {
   return { ok: true, recorded: 'capability', trades: done, message: '施工能力の台帳に記録しました（' + done.join('・') + '＝' + state + '）。次の夜間処理で、ゲートに反映されます' };
 }
 
+// @admin-ui-begin（公開受付プロジェクトのビルドからは除く：画面（HtmlService）を使う部分）
 var SIDEBAR_HTML_ = [
   '<!doctype html><html><head><base target="_top"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>',
   'body{font:13px/1.5 sans-serif;margin:0;padding:8px;color:#1b2430;background:#fff}',
@@ -3753,6 +3761,7 @@ function showOperatorSidebar() {
   SpreadsheetApp.getUi().showSidebar(html);
   return { ok: true };
 }
+// @admin-ui-end
 
 function onOpen() {
   try {

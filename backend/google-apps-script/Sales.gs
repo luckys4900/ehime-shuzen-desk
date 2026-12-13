@@ -295,6 +295,7 @@ function validateSetting_(key, v) {
     case 'json_map': {
       var m; try { m = JSON.parse(v); } catch (e) { return { ok: false, message: 'JSON の形式が違います' }; }
       var ks = m && typeof m === 'object' && !Array.isArray(m) ? Object.keys(m) : null;
+      if (ks && ks.length !== Object.keys(ks.reduce(function (o, e) { o[String(m[e])] = 1; return o; }, {})).length) return { ok: false, message: '同じシートを、2つのメールに登録できません（パートナーごとに別のシートにしてください）' };
       if (!ks || ks.length > 50 || ks.some(function (e) { return !emailOf_(e) || emailOf_(e) !== e.toLowerCase() || !/^[A-Za-z0-9_\-]{10,100}$/.test(String(m[e])); })) return { ok: false, message: '{"メール":"シートID"} の形式で入れてください' };
       return { ok: true, value: JSON.stringify(m) };
     }
@@ -329,8 +330,11 @@ var P_CLOSE_AT_WON_ = false;                                   // true にする
 function partnerSheetIds_() {
   var map = {}, def = str_(prop_('PARTNER_SHEET_ID', ''), 100).trim();
   try { var m = JSON.parse(String(prop_('PARTNER_SHEETS', '{}'))); Object.keys(m).forEach(function (k) { map[String(k).toLowerCase()] = String(m[k]); }); } catch (e) { map = {}; }
+  if (Object.keys(map).length) def = '';       // PARTNER_SHEETS があるときは、既定のシート（PARTNER_SHEET_ID）へは切り替えない（登録の無いパートナーの案件を、別のパートナーのシートへ書かない）
   return { map: map, def: def };
 }
+/** そのシートIDを登録しているメールの数（2以上は設定の誤り・細工：どのパートナーの回答か決められない） */
+function sheetOwnerCount_(sid) { var s = partnerSheetIds_(), n = 0; Object.keys(s.map).forEach(function (e) { if (s.map[e] === sid) n++; }); return n; }
 function partnerSheetFor_(email) {
   var s = partnerSheetIds_(), id = s.map[String(email || '').toLowerCase()] || s.def;
   return id || '';
@@ -354,6 +358,22 @@ function realDate_(s) {        // yyyy/MM/dd が実在する日付か
   return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
 }
 
+var EHIME_MUNI_ = ['松山市', '今治市', '宇和島市', '八幡浜市', '新居浜市', '西条市', '大洲市', '伊予市', '四国中央市', '西予市', '東温市', '上島町', '久万高原町', '松前町', '砥部町', '内子町', '伊方町', '松野町', '鬼北町', '愛南町'];
+/** 町名として自然か（漢字・かなの地名だけ。敬称・「方」「宅」・数字・建物名・個人名らしい表記が混ざれば不可） */
+function plausibleTown_(town, known) {
+  if (!town || town.length > 8 || !/^[\u4e00-\u9fff\u3040-\u30ffー々]+$/.test(town)) return false;
+  if (/[方宅様殿氏]|さん|の家|近く|付近|ハイツ|マンション|アパート|コーポ|ビル|荘|メゾン|号|階|室/.test(town)) return false;
+  return maskPii_(town, known || []) === town;
+}
+/** パートナーに書く物件エリア：市町（＋自然な町名）だけ。読み取れない・怪しいときは捨てる（町名を捨てて市町だけにする／市町も不明なら空） */
+function safeArea_(addr, free, known) {
+  var src = nfkc_(str_(addr, 300)), p = addressParts_(addr), fromFree = false;
+  if (!p.municipality) { src = nfkc_(str_(free, 300)); p = addressParts_(free); fromFree = true; }
+  if (!p.municipality) return '';
+  if (EHIME_MUNI_.indexOf(p.municipality) < 0 && !CARD_PREF_RE_.test(src)) return '';          // 県名の無い自由記述は、愛媛県の市町と一致するときだけ
+  if (maskPii_(p.municipality, known) !== p.municipality) return '';
+  return p.municipality + (plausibleTown_(p.town, fromFree ? known : []) ? p.town : '');       // 物件住所（住所欄）から取れた町名は、氏名の照合を省く（住所と氏名が同じ字でも町名は残す）。自由記述から取れたときは、氏名の照合も通す
+}
 /** 案件を協力会社に割り当てる：案件番号の内容を伏字にして、その会社のパートナー用シートの 担当案件 に1行書く。管理者だけが呼ぶ（AdminApp が requireRole_ を通す） */
 function assignCaseToPartner_(caseNo, opts, now) {
   now = now || new Date(); opts = opts || {};
@@ -369,17 +389,19 @@ function assignCaseToPartner_(caseNo, opts, now) {
   var email = emailOf_(pr.o['メールアドレス']);
   if (!email) return fail_('partner_email', '協力事業者のメールアドレスが登録されていません');
   var sid = partnerSheetFor_(email);
-  if (!sid) return fail_('partner_sheet', 'この協力会社のパートナー用シート（PARTNER_SHEETS／PARTNER_SHEET_ID）が未設定です');
+  if (sid && sheetOwnerCount_(sid) > 1) return fail_('partner_sheet', 'このシートは複数のパートナーに登録されています。パートナーごとに別のシートにしてください');
+  if (!sid) return fail_('partner_sheet', 'この協力会社（' + email + '）のパートナー用シートが登録されていません。初期設定の「施工パートナーのシート」で、このパートナーを追加してください');
   var deadline = str_(opts.deadline, 20).trim();
   if (deadline && !realDate_(deadline)) return fail_('invalid', '回答期限は yyyy/MM/dd で入れてください');
   var consent = truthy_(o['顧客同意(共有)']);
   var known = [o['会社名'], normalizeCompanyName_(o['会社名']).length >= 3 ? normalizeCompanyName_(o['会社名']) : '', o['ご担当者名'], o['電話番号'], o['メールアドレス'], /\d/.test(str_(o['物件住所'])) ? o['物件住所'] : ''];
   str_(o['ご担当者名'], 100).split(/[\s　]+/).forEach(function (p) { known.push(p); });
   var work = opts.work === undefined ? str_(o['相談内容'], 300).trim() : str_(opts.work, 300).trim();       // 工事内容：画面では必須（案件の内容を初期値にして入力）。引数が無い古い呼び出しは、案件の相談内容を使う
+  if (opts.work !== undefined && work === str_(o['相談内容'], 300).trim() && !extractTrades_(work).length) return fail_('work_required', '工事内容に、問い合わせの文面がそのまま入っています。どの工事か（外壁・屋根・水回りなど）を書いてください');
   if (!work) return fail_('work_required', '工事内容を入れてください（施工パートナーが、対応できるかを判断する材料です）');
   var parts = addressParts_(o['物件住所']), trades = extractTrades_(work + ' ' + String(o['補足説明'] || ''));
   var row = {
-    '案件番号': no, '割当日': dayStr_(now), '工事種別': trades.join('・') || cardTrunc_(maskPii_(o['相談の種類'], known), 40), '物件エリア': parts.area || addressParts_(o['物件エリア']).area || '',
+    '案件番号': no, '割当日': dayStr_(now), '工事種別': trades.join('・') || cardTrunc_(maskPii_(o['相談の種類'], known), 40), '物件エリア': safeArea_(o['物件住所'], o['物件エリア'], known),
     '建物種別': cardTrunc_(maskPii_(o['物件・建物種別'], known), 40), '修繕内容': cardTrunc_(maskPii_(work, known), 200), '顧客の希望': cardTrunc_(maskPii_(String(o['補足説明'] || '') + ' ' + String(o['緊急度'] || ''), known), 200),
     '希望時期': cardTrunc_(maskPii_(o['希望時期'], known), 40), '写真フォルダURL': consent ? httpsUrl_(o['写真フォルダ']) : '', '現地調査の要否': str_(opts.siteVisit, 10) === '不要' ? '不要' : '要',
     '管理者メモ': cardTrunc_(maskPii_(opts.memo, known), 200), '回答期限': deadline, '状態': '回答待ち', '担当者メール': email, '更新日時': nowStr_(now), '顧客同意(共有)': consent ? '同意済み' : ''
@@ -420,7 +442,7 @@ function validatePartnerAnswer_(a, assigned, master, now, sheetId) {
   if (!mpid) return { ok: false, reason: '台帳で担当が割り当てられていない案件' };
   // パートナー用シートは信頼しない：台帳の担当パートナーのシートに書かれた、そのパートナー本人の回答だけを受け付ける
   var pe = partnerEmailOfPid_(mpid);
-  if (!pe || !sheetId || partnerSheetFor_(pe) !== sheetId) return { ok: false, reason: '台帳の担当パートナーのシートではない（担当外）' };
+  if (!pe || !sheetId || partnerSheetFor_(pe) !== sheetId || sheetOwnerCount_(sheetId) > 1) return { ok: false, reason: '台帳の担当パートナーのシートではない（担当外）' };
   var by = emailOf_(a['回答者メール']);
   if (!by || by !== pe || by !== emailOf_(assigned.o['担当者メール'])) return { ok: false, reason: '回答者が担当者ではない' };
   // 終了かどうかは、台帳の段階で決める（パートナーが書ける「状態」は見ない）
@@ -430,7 +452,7 @@ function validatePartnerAnswer_(a, assigned, master, now, sheetId) {
   var sti = STAGE_ORDER_.indexOf(stg);
   if (sti > STAGE_ORDER_.indexOf('成約') || (sti === STAGE_ORDER_.indexOf('成約') && P_AFTER_WON_.indexOf(kind) < 0)) return { ok: false, reason: '受付不可（成約済み）', history: true };
   var v = str_(a['値'], 300).trim(), memo = str_(a['メモ'], 1000).trim(), today = dayStr_(now), max = dayStr_(new Date(now.getTime() + 1100 * 86400000));
-  var dateOk = function (s, notBefore) { var d = dateOnly_(s); return d && realDate_(d) && d >= (notBefore || '2020/01/01') && d <= max ? d : ''; };
+  var dateOk = function (s, notBefore, maxDays) { var d = dateOnly_(s), mx = maxDays ? dayStr_(new Date(now.getTime() + maxDays * 86400000)) : max; return d && realDate_(d) && d >= (notBefore || '2020/01/01') && d <= mx ? d : ''; };
   var out = { ok: true, kind: kind, value: v, memo: memo, at: a['日時'] };
   if (memo.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(memo)) return { ok: false, reason: 'メモが長すぎる・制御文字' };
   if (kind === '対応可否') {
@@ -441,9 +463,9 @@ function validatePartnerAnswer_(a, assigned, master, now, sheetId) {
   } else if (kind === '見積') {
     var amt = yen_(typeof a['金額'] === 'number' ? a['金額'] : String(a['金額']).trim()); if (amt === null) return { ok: false, reason: '見積金額が不正（1〜9,000,000,000 の整数）' }; out.amount = amt;
   } else if (kind === '施工日程') {
-    var d2 = dateOk(a['日付']); if (!d2) return { ok: false, reason: '開始日が不正' }; out.date = d2;
+    var d2 = dateOk(a['日付'], undefined, 366); if (!d2) return { ok: false, reason: '開始日が不正（実在する日付・1年より先は不可）' }; out.date = d2;
     var m = /〜(\d{4}[\/-]\d{1,2}[\/-]\d{1,2})$/.exec(v);
-    if (v.indexOf('〜') >= 0) { var d3 = m ? dateOk(m[1], d2) : ''; if (!d3) return { ok: false, reason: '終了予定日が不正' }; out.endDate = d3; }
+    if (v.indexOf('〜') >= 0) { var d3 = m ? dateOk(m[1], d2, 366) : ''; if (!d3) return { ok: false, reason: '終了予定日が不正' }; out.endDate = d3; }
   } else if (kind === '進捗') {
     if (P_PROGRESS.indexOf(v) < 0) return { ok: false, reason: '進捗の値が不正' };
   } else if (kind === '完了') {
@@ -524,7 +546,7 @@ function setPartnerCaseState_(no, partnerId, state, wipe) {
 function closePartnerCase_(no, state) {
   var f = findCaseRow_(no);
   if (!f || !String(f.row.o['施工パートナーID'] || '').trim()) return { ok: true, closed: false };
-  var r = setPartnerCaseState_(no, String(f.row.o['施工パートナーID']), state, state !== '終了');       // 成約（終了）では、施工に必要な内容は消さない。失注・完了では消す
+  var r = setPartnerCaseState_(no, String(f.row.o['施工パートナーID']), state, ['終了', '成約済み'].indexOf(state) < 0);       // 成約（終了・成約済み）では、施工に必要な内容は消さない。失注・完了では消す
   if (r.closed) logHistory_('案件', String(no), 'パートナー用シートの状態', '', state, 'パートナーがこれ以上回答できないよう、案件を閉じた', new Date());
   return r;
 }
@@ -557,7 +579,7 @@ function applyPartnerAnswer_(r, no, id, now) {
     recordHistory_('案件', no, 'パートナー提示額', '', r.amount + '円（候補・台帳の見積金額 ' + (yen_(f.row.o['見積金額']) === null ? '未記録' : f.row.o['見積金額'] + '円') + ' は変えていません）', 'パートナー取込', '回答 ' + id + '：管理画面で確認して、採用するときに見積として記録する', now);
     note(r.amount + '円（税抜）' + (r.memo ? '／' + r.memo : '') + '＝パートナー提示額（候補）。台帳の見積には入れていません。管理画面で確認して採用する');
     proposed = true; }
-  else if (r.kind === '施工日程') { setCol('着工（work_start_at）', r.date); note('開始 ' + r.date + (r.endDate ? '・完了予定 ' + r.endDate : '') + (r.memo ? '／' + r.memo : '')); }
+  else if (r.kind === '施工日程') { if (String(f.row.o['着工（work_start_at）'] || '').trim()) recordHistory_('案件', no, 'パートナー提示の施工日程', '', r.date + (r.endDate ? '〜' + r.endDate : '') + '（台帳の着工日 ' + dayOrBlank_(f.row.o['着工（work_start_at）']) + ' は変えていません）', 'パートナー取込', '回答 ' + id + '：着工日が記録済みのため、台帳は変えない', now); else setCol('着工（work_start_at）', r.date); note('開始 ' + r.date + (r.endDate ? '・完了予定 ' + r.endDate : '') + (r.memo ? '／' + r.memo : '')); }
   else if (r.kind === '進捗') {
     if (r.value === '発注済') { if (!String(f.row.o['発注（ordered_at）'] || '').trim()) setCol('発注（ordered_at）', nowS); }
     else if (r.value === '着工') { if (!String(f.row.o['着工（work_start_at）'] || '').trim()) setCol('着工（work_start_at）', nowS); }

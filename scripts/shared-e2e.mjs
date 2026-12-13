@@ -663,10 +663,12 @@ await step('C-3a', 'ザキ(iPhone)', '送信ボタンのダブルクリック（
   return 'ダブルクリックでも +1 行のみ（送信中はボタンが無効＋送信IDで重複排除）';
 });
 await step('C-3b', 'ザキ(RPC)', '同じ見積を、同じ送信ID（requestId）で2回続けて再送（再生・再送）', '1行だけ登録され、2回目は追記せず現在の案件を返す', async () => {
-  const before = xAns('見積').length, rid = 'req-e2e-' + Date.now();
-  const a = await zk('submitQuote', X, 345678, '再送', '', rid), b = await zk('submitQuote', X, 345678, '再送', '', rid); assert.ok(a.ok && b.ok, JSON.stringify([a.error, b.error]));
-  assert.equal(xAns('見積').length, before + 1, `同一送信IDが ${xAns('見積').length - before} 行登録された`);
-  const c = await zk('submitQuote', X, 345678, '別送信', '', 'req-e2e-other-' + Date.now()); assert.ok(c.ok);
+  // 成約後は見積を受け付けない（見積は変えられない）ため、同じ仕組み（送信ID）を進み具合で確かめる
+  const before = xAns('進捗').length, rid = 'req-e2e-' + Date.now();
+  const a = await zk('updateProgress', X, '工事中', '再送', null, rid), b = await zk('updateProgress', X, '工事中', '再送', null, rid); assert.ok(a.ok && b.ok, JSON.stringify([a.error, b.error]));
+  assert.equal(xAns('進捗').length, before + 1, `同一送信IDが ${xAns('進捗').length - before} 行登録された`);
+  const c = await zk('updateProgress', X, '工事中', '別送信', null, 'req-e2e-other-' + Date.now()); assert.ok(c.ok);
+  const q = await zk('submitQuote', X, 345678, '成約後', '', 'req-e2e-won-' + Date.now()); assert.equal(q.ok, false); assert.match(q.error, /成約済みのため見積は変更できません/);
   return '同じ requestId の2回目は追記なし（+1行のみ）。別の requestId は別の送信として受理';
 });
 await step('C-3c', '管理者(RPC)', '案件作成の二重実行（同じ返信から2回・同時2回）／割り当ての二重実行', '案件行は増えない／割り当て行は1行のまま', async () => {
