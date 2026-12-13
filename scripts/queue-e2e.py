@@ -7,7 +7,8 @@
 * APIキーがあるとき／デモ許可が無いときに、claude を呼ぶ前に拒否することを見せる
 
 注意：ここは Anthropic のクラウドのセッション認証で動いています。オーナーのMaxログインではないので、課金の挙動はオーナーのPCで確認が必要です。
-`--demo-allow-cloud-session` はクラウド専用（QUEUE_DEMO_ENV=cloud-sandbox が要る）。BATからは使いません。
+本番のランナー・CLI には、認証の確認を省くフラグも環境変数も無い。このクラウド環境では、このファイルの CloudRunner（テスト専用のサブクラス）が、
+認証の判定・追加使用量の確認ファイル・ゲートウェイ（ANTHROPIC_BASE_URL）の3つだけを差し替える。APIキー系の環境変数の拒否・設定ファイルの拒否・その他の検査は本番と同じ。
 このファイルの StubQueue と FAKE_CLAUDE_SRC は lead-engine/tests/test_queue_runner.py からも使われます。
 """
 import json
@@ -192,19 +193,50 @@ def revise_json(subject, body, changes=('短くした',)):
     return json.dumps(dict(subject=subject, body=body, changes=list(changes)), ensure_ascii=False)
 
 
-def audit_json(total_each=None, hard=False, findings=()):
+def audit_json(total_each=None, hard=False, findings=(), blocked_by=''):
+    """findings の要素は (重大度, 文) か、構造化された dict（severity/item/location/quote/problem/fix/blocked_by）。"""
     sc = {'個別最適化': 18, '相手企業のメリット': 17, '事実・根拠の正確性': 14, '信頼感・自然さ': 13, '押し売り感の少なさ': 9, '返信・相談のしやすさ': 9, '簡潔さ': 9}
     if total_each == 'low':
         sc = {k: v // 2 for k, v in sc.items()}
-    return json.dumps(dict(scores=sc, hard_fail=hard, findings=[dict(severity=s, text=t) for s, t in findings]), ensure_ascii=False)
+    fs = [f if isinstance(f, dict) else dict(severity=f[0], text=f[1]) for f in findings]
+    return json.dumps(dict(scores=sc, hard_fail=hard, blocked_by=blocked_by, findings=fs), ensure_ascii=False)
 
 
 # ------------------------------------------------------------------ the demo
-def run_runner(env, args, timeout=900):
+def make_cloud_runner():
+    """テスト専用：クラウドのサンドボックス用のサブクラス（`python -m lead_engine` からは届かない）。差し替えるのは3つだけ。"""
+    sys.path.insert(0, ENGINE)
+    from lead_engine import queue_runner as qr
+
+    class CloudRunner(qr.Runner):
+        def __init__(self, dd, env=None, **kw):
+            super().__init__(dd, env, **kw)
+            if (self.env.get('ANTHROPIC_BASE_URL') or '').strip():
+                self.child_env['ANTHROPIC_BASE_URL'] = self.env['ANTHROPIC_BASE_URL']      # クラウドのゲートウェイ（claude が動くのに必要）
+
+        def env_problems(self):
+            return qr.check_env({k: v for k, v in self.env.items() if k != 'ANTHROPIC_BASE_URL'})   # ほかの変数（APIキー等）は本番と同じく拒否
+
+        def attest_problems(self):
+            return []                                                                       # オーナーの追加使用量の確認ファイルは、クラウドには無い
+
+        def auth_problems(self, info):
+            return [] if isinstance(info, dict) and info.get('loggedIn') is True else ['claude にログインしている必要があります']
+    return qr, CloudRunner
+
+
+def cloud_child(args):
+    qr, cr = make_cloud_runner()
+    print('!!! クラウドのサンドボックス専用の実行（認証の判定・確認ファイル・ゲートウェイだけ差し替え。オーナーのPCでは使えない） !!!', file=sys.stderr)
+    return qr.cli(args[0], os.environ['LEAD_DATA_DIR'], env=dict(os.environ), runner_cls=cr)
+
+
+def run_runner(env, args, timeout=900, cloud=False):
     e = dict(os.environ)
     e.update(env)
     e['PYTHONPATH'] = ENGINE
-    p = subprocess.run([sys.executable, '-m', 'lead_engine', 'queue'] + args, cwd=ENGINE, env=e, capture_output=True, text=True, timeout=timeout)
+    cmd = [sys.executable, os.path.abspath(__file__), '--cloud-child'] + args if cloud else [sys.executable, '-m', 'lead_engine', 'queue'] + args
+    p = subprocess.run(cmd, cwd=ENGINE, env=e, capture_output=True, text=True, timeout=timeout)
     try:
         js = json.loads(p.stdout) if p.stdout.strip() else {}
     except ValueError:
@@ -222,9 +254,9 @@ def main():
     stub = StubQueue()
     shim, scen = os.path.join(tmp, 'claude'), os.path.join(tmp, 'scenario.json')
     write_shim(shim, scen, {})
-    base = dict(LEAD_DATA_DIR=dd, GAS_ADMIN_URL=stub.url, QUEUE_TOKEN=TOKEN, QUEUE_MIN_GAP_SEC='0', QUEUE_MAX_ROUNDS='2', QUEUE_MAX_PER_RUN='3',
+    base = dict(LEAD_DATA_DIR=dd, GAS_ADMIN_URL=stub.url, QUEUE_TOKEN=TOKEN, QUEUE_MIN_GAP_SEC='0', QUEUE_MAX_ROUNDS='3', QUEUE_TRACE='1', QUEUE_MAX_PER_RUN='3',
                 QUEUE_ATTEST_FILE=os.path.join(tmp, 'attest.txt'), FAKE_CLAUDE_SCENARIO=scen, NO_PROXY='127.0.0.1,localhost')
-    demo = dict(QUEUE_DEMO_ENV='cloud-sandbox', QUEUE_YIELD_TO_OTHERS='0')
+    demo = dict(QUEUE_YIELD_TO_OTHERS='0')
     say('=' * 70 + '\n0. このクラウド環境の前提（オーナーのPCとは違う）\n' + '=' * 70)
     say(f"ANTHROPIC_BASE_URL は{'設定あり' if os.environ.get('ANTHROPIC_BASE_URL') else '設定なし'}。認証はクラウドのセッションのものです。")
 
@@ -233,36 +265,44 @@ def main():
     say(f'終了コード {rc}（78=サブスク確認できず拒否）')
     say(err.strip())
 
+    say('\n' + '=' * 70 + '\n1b. verify-auth（本物の claude auth status。クラウドでは、サブスクの証拠が無い／ゲートウェイがあるので拒否される）\n' + '=' * 70)
+    rc, js, err = run_runner(base, ['verify-auth'])
+    say(f"終了コード {rc}  accepted={js.get('accepted')}  fields={json.dumps(js.get('fields'), ensure_ascii=False)}")
+    say(err.strip()[:900])
     say('\n' + '=' * 70 + '\n2. 偽の claude を PATH 相当に置き、APIキー（ダミー）を設定 → claude を呼ぶ前に拒否\n' + '=' * 70)
     calls = scen + '.calls'
-    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, ANTHROPIC_API_KEY='dummy-not-a-real-key', **demo), ['run', '--demo-allow-cloud-session'])
+    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, ANTHROPIC_API_KEY='dummy-not-a-real-key', **demo), ['run'], cloud=True)
     say(f'終了コード {rc}（デモ許可があってもAPIキーは拒否）。偽claudeの呼び出し回数：{len(open(calls).read().splitlines()) if os.path.exists(calls) else 0}')
     say(err.strip())
     say(f'スタブへの要求（リースを取っていない）：{stub.calls}')
-    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim), ['preflight', '--demo-allow-cloud-session'])
-    say(f'デモ許可フラグを QUEUE_DEMO_ENV 無しで使うと：終了コード {rc}  {err.strip()}')
+    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, QUEUE_DEMO_ENV='cloud-sandbox'), ['preflight', '--demo-allow-cloud-session'])
+    say(f'本番のCLIに認証を省くフラグは無い（--demo-allow-cloud-session は未知の引数）：終了コード {rc}（2=引数エラー）  {err.strip().splitlines()[-1] if err.strip() else ""}')
 
     say('\n' + '=' * 70 + '\n3. 他のClaude Code作業中は後回し（export前。リースを取らない）\n' + '=' * 70)
     stub.seed('R0', '架空管理株式会社', 'email', '件名', '本文', ['x'], '直して')
-    rc, js, err = run_runner(dict(base, QUEUE_DEMO_ENV='cloud-sandbox', QUEUE_YIELD_TO_OTHERS='1'), ['run', '--demo-allow-cloud-session'])
+    rc, js, err = run_runner(dict(base, QUEUE_YIELD_TO_OTHERS='1'), ['run'], cloud=True)
     say(f'終了コード {rc}  {js.get("note")}  / スタブの状態 {stub.states()}  / 要求 {stub.calls}')
     stub.items.clear()
     stub.calls.clear()
 
     say('\n' + '=' * 70 + '\n4. 本物の claude（sonnet=修正／opus=監査）で通しの実行（デモ許可あり）\n' + '=' * 70)
+    # 事実は、実際の送付準備と同じく「相手企業のサイトの文言そのまま」を2〜3件（架空の会社）。
     stub.seed('R1', '架空管理株式会社', 'email', '修繕のご相談窓口のご案内',
               '架空管理株式会社 ご担当者様\n\n突然のご連絡失礼いたします。愛媛修繕デスクと申します。貴社が松山市内で賃貸マンションを管理されていると拝見しました。'
               '修繕のご相談を受け、対応できる施工パートナーをご紹介する窓口です。もしご興味がありましたら、このメールにご返信ください。\n\n愛媛修繕デスク',
-              ['架空管理株式会社は松山市で賃貸マンションの管理を行っています'], 'もう少し短く、丁寧にしてください')
+              ['松山市内の賃貸マンション・アパートの管理を行っています', '退去後の原状回復工事の手配も承ります', 'オーナー様の賃貸経営をトータルにサポートします'],
+              'もう少し短く、丁寧にしてください。退去後の補修の相談先になれることが伝わるようにしてください')
     stub.seed('R2', '架空ビル管理サービス株式会社', 'form', '修繕のご相談窓口について',
               '架空ビル管理サービス株式会社 ご担当者様\n\n愛媛修繕デスクです。貴社のビル管理のお仕事に関連して、建物の修繕のご相談を受ける窓口をご案内します。'
               '施工は紹介先の施工パートナーが行います。不要でしたら、このまま破棄してください。\n\n愛媛修繕デスク',
-              ['架空ビル管理サービス株式会社は松山市でオフィスビルの管理を行っています'], '押しつけがましくならないよう、最後の一文を柔らかくしてください')
+              ['オフィスビル・商業施設の設備管理、清掃、警備を一括でお受けしています', '松山市・東温市・伊予市のビルを中心に管理しています'],
+              '押しつけがましくならないよう、最後の一文を柔らかくしてください')
     stub.seed('R3', '架空不動産株式会社', 'email', '修繕は弊社にお任せください',
               '架空不動産株式会社 ご担当者様\n\n弊社は実績豊富で、即日対応・相談無料です！今すぐお電話ください。\n\n愛媛修繕デスク',
-              ['架空不動産株式会社は今治市で賃貸物件の仲介を行っています'], 'いい感じに直して')
+              ['今治市で賃貸物件の仲介・管理を行っています', '入居者様の退去立会いから原状回復まで対応しています'],
+              '営業の押し売りに見える表現を全部取って、丁寧な依頼文にしてください')
     t = time.time()
-    rc, js, err = run_runner(dict(base, **demo), ['run', '--demo-allow-cloud-session'])
+    rc, js, err = run_runner(dict(base, **demo), ['run'], cloud=True)
     say(f'終了コード {rc}（{time.time() - t:.0f}秒）')
     for it in js.get('items', []):
         say('  ' + json.dumps(it, ensure_ascii=False))
@@ -270,12 +310,15 @@ def main():
     say(f'  スタブの状態：{stub.states()}')
     for iid, r in stub.items.items():
         res = r.get('result') or {}
-        say(f'  [{iid}] ' + ' → '.join(f"R{a['round']}:{a['score_total']}点{a['status']}" + ('(重大欠陥)' if a.get('hard_fail') else '') for a in res.get('audits', [])))
+        say(f'  [{iid}] ' + ' → '.join(f"R{a['round']}:{a['score_total']}点{a['status']}" + ('(重大欠陥)' if a.get('hard_fail') else '') + (f"(blocked_by:{a['blocked_by']})" if a.get('blocked_by') else '') for a in res.get('audits', [])))
         for a in res.get('audits', []):
-            if a.get('findings'):
-                say(f"      R{a['round']}の指摘：{a['findings'][:2]}")
+            say(f"      R{a['round']}の内訳：{json.dumps(a['scores'], ensure_ascii=False)}")
+            for f in a.get('findings', []):
+                say(f"        - {f}")
         nv = (res.get('new_version') or {})
-        say('      新しい本文：' + (nv.get('body', '') or '').replace('\n', ' / ')[:160])
+        say('      新しい件名：' + (nv.get('subject', '') or ''))
+        say('      新しい本文：' + (nv.get('body', '') or '').replace('\n', ' / '))
+        say(f"      fail_reason={res.get('fail_reason', '')!r}  next_action={res.get('next_action', '')!r}")
     say('  途中保存（queue_partial）のラウンド：' + json.dumps({k: sorted(v) for k, v in stub.partials.items()}))
     logs = [json.loads(x) for f in os.listdir(os.path.join(dd, 'logs')) for x in open(os.path.join(dd, 'logs', f), encoding='utf-8') if x.strip()]
     cc = [x for x in logs if x['event'] == 'claude_call']
@@ -312,14 +355,14 @@ def main():
         stub.seed(f'U{i}', '架空管理株式会社', 'email', '件名', '本文です。', ['架空管理株式会社は松山市で賃貸マンションの管理を行っています'], '短くして')
     good_rev = revise_json('修繕のご相談窓口のご案内', '架空管理株式会社 ご担当者様\n\n愛媛修繕デスクです。修繕のご相談の窓口をご案内します。不要でしたら破棄してください。\n\n愛媛修繕デスク')
     set_scenario(scen, {'sonnet': [{'result': good_rev}, {'stdout': "You've hit your session limit · resets 3pm (Asia/Tokyo)\n", 'exit': 1}], 'opus': [{'result': audit_json()}]})
-    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, **demo), ['run', '--demo-allow-cloud-session'])
+    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, **demo), ['run'], cloud=True)
     say(f'  終了コード {rc}（75=利用上限）  reset={js.get("reset")!r}')
     for it in js.get('items', []):
         say('   ' + json.dumps(it, ensure_ascii=False))
     say('  スタブの状態：' + json.dumps(stub.states(), ensure_ascii=False))
     say('  ' + err.strip().splitlines()[-2] if err.strip() else '')
     set_scenario(scen, {'sonnet': [{'result': good_rev}], 'opus': [{'result': audit_json()}]})
-    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, **demo), ['run', '--demo-allow-cloud-session'])
+    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, **demo), ['run'], cloud=True)
     say(f'  再開の実行：終了コード {rc}  状態 {json.dumps(stub.states(), ensure_ascii=False)}')
     stub.items.clear()
 
@@ -328,7 +371,7 @@ def main():
     rev2 = revise_json('修繕のご相談窓口のご案内（改）', '架空管理株式会社 ご担当者様\n\n松山市で賃貸マンションを管理されていると拝見しました。愛媛修繕デスクは修繕のご相談の窓口です。不要でしたら破棄してください。\n\n愛媛修繕デスク')
     set_scenario(scen, {'sonnet': [{'result': good_rev}, {'result': rev2}],
                         'opus': [{'result': audit_json('low', findings=[('Major', '相手企業に合わせた内容が少ない')])}, {'result': audit_json()}]})
-    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, **demo), ['run', '--demo-allow-cloud-session'])
+    rc, js, err = run_runner(dict(base, QUEUE_CLAUDE_BIN=shim, **demo), ['run'], cloud=True)
     res = stub.items['F1']['result']
     say(f'  終了コード {rc}  ' + ' → '.join(f"R{a['round']}:{a['score_total']}点{a['status']}" for a in res['audits']) + f"  最終状態 {stub.states()}")
 
@@ -338,4 +381,4 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(cloud_child(sys.argv[2:]) if sys.argv[1:2] == ['--cloud-child'] else main())

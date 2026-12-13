@@ -29,7 +29,8 @@
    ```
 4. **追加使用量（usage credits）をOFFにする**：claude.ai の Settings > Usage を開き、追加使用量（extra usage / usage credits）が**OFF**であることを確認する。ONだと、上限を超えた分が従量課金（API料金）になります。コードからは読めないので、確認したら、今日の日付だけを書いた次のファイルを作る。有効なのは31日間です。
    `%USERPROFILE%\ehime-lead\usage-credits-off.txt` （例：`2026-12-13`）
-5. **`queue-preflight.bat` をダブルクリック**。`[OK]` が出れば準備完了。`[NG]` のときは、理由がそのまま出ます（終了コード78＝サブスクと確認できない、2＝設定不足）。
+5. **初回は `python -m lead_engine queue verify-auth` を実行**（下の「初回の実行で起きること」を必ず読む）。
+5b. **`queue-preflight.bat` をダブルクリック**。`[OK]` が出れば準備完了。`[NG]` のときは、理由がそのまま出ます（終了コード78＝サブスクと確認できない、2＝設定不足）。
 6. Python 3 を入れておく（`python` コマンドが使えること）。
 
 `scripts\windows\` に3つあります。`queue-run.bat`（処理）、`queue-preflight.bat`（確認だけ）、`disabled\`（使ってはいけない自動実行の雛形。後述）。
@@ -49,11 +50,22 @@
 - ランナーが守っていること（守れない状態なら**実行を拒否**します。終了コード78）：
   - `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`、`CLAUDE_CODE_USE_BEDROCK/VERTEX/FOUNDRY`、`AWS_BEARER_TOKEN_BEDROCK`、`CLAUDE_CODE_OAUTH_TOKEN` のどれかがある。
   - 設定ファイル（`~\.claude\settings.json`、`settings.local.json`、管理者設定、作業フォルダの `.claude`）に `apiKeyHelper`、課金経路の `env`、`forceLoginMethod`（claudeai 以外）がある。
-  - `claude auth status` が、claude.ai のサブスクのログインだと確認できない（未知の値は拒否）。
+  - `claude auth status` が、claude.ai のサブスクのログインだと**積極的に**確認できない。`authMethod`＝`claude.ai`、`subscriptionType`＝`max` か `pro`、`apiProvider`＝`firstParty` の3つがそろったときだけ通します。1つでも欠ける・未知の値なら拒否です。この許可リストは**コードの中だけ**にあり、環境変数や設定では足せません（`QUEUE_ACCEPT_AUTH_METHODS` は廃止）。
   - 追加使用量OFFの確認ファイルが無い、または31日より古い。
+  - `CLAUDE_CODE_OAUTH_TOKEN`（トークン認証）は常に拒否します。許可する環境変数はありません（`QUEUE_ALLOW_OAUTH_TOKEN` は廃止）。
   - 子プロセスの環境変数からも該当する変数を取り除きます。`--bare`（サブスクのログインを無視する）は使いません。`setup-token` やトークン認証は使いません。
+- **認証の確認を省く方法は、本番のコードにも CLI にもありません。** `--demo-allow-cloud-session` と `QUEUE_DEMO_ENV` は削除しました。フラグ・環境変数・設定ファイルのどれでも、未知の認証状態を許可に変えることはできません（`judge_auth` は環境を読まず、テストで確認）。クラウドでの実演は、`scripts/queue-e2e.py` の中だけにあるテスト専用のサブクラス（認証の判定・追加使用量の確認ファイル・ゲートウェイの3つだけを差し替え、APIキー系の環境変数と設定ファイルの拒否は本番と同じ）で行い、`python -m lead_engine` からは届きません。
 - **自動でAPIに切り替えることは一切ありません。** コードに Anthropic の API への直接通信はありません（テストで検査）。
 - 確認の仕方：月に1回、Settings > Usage を見る（追加使用量がOFFか、請求が出ていないか）。確認できたら確認ファイルの日付を更新する。
+
+### 初回の実行で起きること（オーナーのPC）
+
+このコードは、オーナーのPCで `claude auth status` が実際に何を出すかを、まだ見ていません。そのため**初回は「安全な拒否」になるのが想定どおり**です（終了コード78）。手順：
+
+1. `python -m lead_engine queue verify-auth` を実行する。キューにも claude の文面処理にも触れず、`claude auth status` の項目名と、許可した項目（loggedIn、authMethod、apiProvider、subscriptionType など）の値だけを表示します（トークン・メール・組織名は伏せます）。
+2. 拒否されたら、表示された JSON の `fields` と `keys` を、そのままコピーして開発者に報告する。
+3. 開発者が内容を確認し、サブスクのログインだと確かめられたら、**コードの許可リストを更新し、テストを足して**配布します。設定や環境変数で許可を足す方法はありません。
+4. 通る（`OK`）ようになったら、`queue-preflight.bat`、続けて実際の1件へ進む。
 
 ## 5. 利用上限に達したとき
 
@@ -78,9 +90,20 @@
 - ランナーは、トークンを取り出したり、保存したり、他へ渡したりしません（認証情報のファイルは読みません）。
 - この方式では、依頼を作れるのはオーナー（ADMIN）だけです。パートナーや他の人の依頼を、オーナーのサブスクで処理することはありません。もし他の人の依頼を処理するようになるなら、サブスクではなくAPIキー（商用利用規約）の方式に切り替える必要があります。
 
+## 6b. 文面の品質（修正と監査）と、不合格のときの結果
+
+- 合格の基準は変えていません（85点以上、Critical・Majorなし、最大3ラウンド）。
+- 修正（`prompts/revise.md`）には「書いてよいメリット」の一覧と、「確認済みの事実を一字一句「」で1つ以上引用する」規則、指摘ごとの対応記録（`finding_log`）があります。監査（`prompts/audit.md`）は同じ一覧を使い、独立した別の監査と同じ重大度の基準で、指摘ごとに場所・引用・問題・直し方・重大度を出します。事実が足りず85点に届かないときは `blocked_by: 事実不足` を出します。
+- **事実が少ない依頼は、合格しにくい**のが正しい動作です。事実の追加が最も効きます（文言は相手企業のサイトの一字一句のものを2〜3件）。
+- 最終ラウンドも不合格のとき、`queue_import` の結果に次の2つの日本語の項目が付きます（合格のときは空文字）。
+  - `fail_reason`：不合格の理由（点数、点の低い項目、主な指摘。400字まで）。
+  - `next_action`：`事実を追加`／`指示を具体化`／`手動編集`／`送付見送り` のどれか。
+  各ラウンドの監査（`audits[]`）には `blocked_by`（`事実不足` か空）も付きます。
+- 診断用：`QUEUE_TRACE=1` で、プロンプトと出力の全文を手元のログに残します（既定はOFF）。
+
 ## 付録：コマンドと終了コード
 
-`python -m lead_engine queue run | status | preflight`
+`python -m lead_engine queue run | status | preflight | verify-auth`
 
 | コード | 意味 |
 |---|---|

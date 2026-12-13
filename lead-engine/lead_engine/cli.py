@@ -33,10 +33,9 @@ def main(argv=None, env=None):
     sp.add_parser('ingest-findings')
     q = sp.add_parser('queue', help='修正依頼キュー（オーナーのPCで claude -p を使って文面を直す）')
     qs = q.add_subparsers(dest='qsub', required=True)
-    for _n, _h in (('run', '依頼を取得→修正→監査→結果を送る'), ('status', '件数と控えの状態'), ('preflight', '検査だけ（claudeの文面処理はしない）')):
-        _p = qs.add_parser(_n, help=_h)
-        if _n != 'status':
-            _p.add_argument('--demo-allow-cloud-session', action='store_true', help='クラウドのデモ専用（QUEUE_DEMO_ENV=cloud-sandbox のときだけ有効。BATからは使わない）')
+    for _n, _h in (('run', '依頼を取得→修正→監査→結果を送る'), ('status', '件数と控えの状態'), ('preflight', '検査だけ（claudeの文面処理はしない）'),
+                   ('verify-auth', '`claude auth status` の項目を伏せて表示し、許可リストで通るか判定する（開発者への報告用）')):
+        qs.add_parser(_n, help=_h)
     f = sp.add_parser('fetch')
     f.add_argument('url')
     f.add_argument('--single-view', action='store_true')
@@ -48,7 +47,7 @@ def main(argv=None, env=None):
         except ConfigError as e:
             print(str(e), file=sys.stderr)
             return 2
-        return queue_runner.cli(a.qsub, _dd, env=env, demo=getattr(a, 'demo_allow_cloud_session', False))
+        return queue_runner.cli(a.qsub, _dd, env=env)
     try:
         dd = data_dir(env)
     except ConfigError as e:

@@ -3,7 +3,8 @@
 オーナー自身のPCで、公式の Claude Code CLI（`claude -p`）を、オーナー自身の契約（Max/Pro のサブスクリプション）の範囲で呼ぶ。
 追加の従量課金（APIキー・Bedrock 等）には絶対に切り替えない：
   * APIキー系の環境変数・設定・ゲートウェイ（ANTHROPIC_BASE_URL）が1つでもあれば実行を拒否する（終了コード 78）
-  * `claude auth status` が「claude.ai のサブスクリプション」だと確認できなければ拒否する（未知の値は拒否＝既定で拒否）
+  * `claude auth status` が「claude.ai のサブスクリプション」だと積極的に確認できなければ拒否する（未知の値は拒否＝既定で拒否）。
+    許可する値はこのファイルの許可リスト（AUTH_*_ALLOWLIST）だけ。環境変数・設定ファイルで足すことはできない（足すにはコードとテストの変更が要る）
   * 「追加使用量（usage credits）をOFFにした」というオーナーの確認ファイル（31日以内）が無ければ拒否する
   * 子プロセスの環境変数からも該当する変数を取り除く
 このファイルには Anthropic の API への直接通信・APIキーの読み取りは一切ない（テストで検査）。トークンや資格情報は読まない・保存しない。
@@ -36,9 +37,14 @@ PROMPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prompts')
 FORBIDDEN_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX',
                  'CLAUDE_CODE_USE_FOUNDRY', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_BEDROCK_BASE_URL', 'ANTHROPIC_VERTEX_BASE_URL',
                  'ANTHROPIC_VERTEX_PROJECT_ID', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_BASE_URL', 'ANTHROPIC_FOUNDRY_RESOURCE']
-OAUTH_ENV = 'CLAUDE_CODE_OAUTH_TOKEN'          # オーナーが QUEUE_ALLOW_OAUTH_TOKEN=1 で明示したときだけ許可
+OAUTH_ENV = 'CLAUDE_CODE_OAUTH_TOKEN'          # トークン認証。常に拒否（許可する環境変数・設定は無い）
 SETTINGS_ENV_BAD = re.compile(r'^(ANTHROPIC_|CLAUDE_CODE_USE_|AWS_BEARER_TOKEN_BEDROCK$|CLAUDE_CODE_OAUTH_TOKEN$)')
-DEFAULT_ACCEPT_AUTH = {'claude.ai', 'claudeai', 'claude_ai', 'claude-ai', 'subscription', 'oauth'}
+# 認証の許可リスト（コードの中だけ。レビュー済みの値。追加は、`queue verify-auth` の出力を開発者が確認し、テストと一緒にここを変更して行う）。
+# 「サブスクのログイン」だと積極的に言える証拠（authMethod・subscriptionType・apiProvider の3つがそろって許可リストにある）だけを通す。
+AUTH_METHOD_ALLOWLIST = frozenset({'claude.ai'})
+AUTH_SUBSCRIPTION_ALLOWLIST = frozenset({'max', 'pro'})
+AUTH_PROVIDER_ALLOWLIST = frozenset({'firstparty'})
+AUTH_SHOWN_KEYS = frozenset({'loggedin', 'authmethod', 'apiprovider', 'subscriptiontype', 'plan', 'subscription', 'organizationtype'})   # verify-auth で値を表示してよい項目
 LIMIT_RE = re.compile(r"you[’']?ve hit your\s+(?:session|weekly|opus|sonnet)\s+limit", re.I)
 RESET_RE = re.compile(r'(resets?[^\n]{0,80})', re.I)
 AUTH_LOST_RE = re.compile(r'not logged in|please run /login|invalid api key|oauth token has expired|authentication_error', re.I)
@@ -62,7 +68,21 @@ PCT_RE = re.compile(r'\d\s*(?:%|％|パーセント)')
 QUOTE_RE = re.compile(r'「([^「」]{1,200})」|“([^”]{1,200})”')
 SCORE_MAX = {'個別最適化': 20, '相手企業のメリット': 20, '事実・根拠の正確性': 15, '信頼感・自然さ': 15, '押し売り感の少なさ': 10, '返信・相談のしやすさ': 10, '簡潔さ': 10}
 PASS_SCORE = 85
+NEXT_ACTIONS = ('事実を追加', '指示を具体化', '手動編集', '送付見送り')                 # queue_import の next_action の取りうる値
+FAIL_REASON_MAX = 400
+VAGUE_INSTRUCTION_RE = re.compile(r'いい感じ|適当|よろしく|なんとか|良くして|よくして|直して$|直してください$')
+# 修正と監査の両方のプロンプトに同じものを入れる（食い違わせない）。この窓口が実際に提供することだけ。
+SAFE_MERITS = '\n'.join('- ' + x for x in (
+    '写真と物件情報をお送りいただくだけで、修繕のご相談を受け付けます。',
+    'ご相談の内容を見て、対応できるかを確認したうえで、お返事します。',
+    '現地の調査・見積・施工は、ご紹介する施工パートナーが行います。当デスクは窓口です。',
+    '建物の一般的な修繕、細かな内装、外壁修繕は、対応できることを確認しています。ほかの工種も相談は受け付け、対応できるかは確認したうえでお返事します。',
+    '内装・外壁など、修繕のご相談の宛先を、当デスクの窓口一つにまとめられます。',
+    'いま付き合いのある施工会社はそのままで、手が回らないときや対応が難しいときの相談先が一つ増えるだけです（お取引先の変更はお願いしません）。',
+    '資料をお送りしたあと、こちらから重ねてご連絡はしません。'))
 SECRET_KEY_RE = re.compile(r'token|secret|key|password|credential|cookie', re.I)
+BLOCKED_FACTS = '事実不足'
+FINDING_MAX = 700
 
 
 class Refuse(Exception):
@@ -136,8 +156,6 @@ class Config:
         self.audit_model = g('QUEUE_AUDIT_MODEL') or 'opus'
         self.lock_stale = max(1, _num(g('QUEUE_LOCK_STALE_MIN'), 45)) * 60
         self.max_body = _num(g('QUEUE_MAX_BODY_CHARS'), 4000)
-        self.allow_oauth_env = _truthy(g('QUEUE_ALLOW_OAUTH_TOKEN'))
-        self.accept_auth = DEFAULT_ACCEPT_AUTH | {x.strip().lower() for x in (g('QUEUE_ACCEPT_AUTH_METHODS') or '').split(',') if x.strip()}
         self.attest_file = g('QUEUE_ATTEST_FILE') or os.path.join(home_dir(env), 'ehime-lead', 'usage-credits-off.txt')
         self.claude_bin = g('QUEUE_CLAUDE_BIN') or 'claude'
 
@@ -151,13 +169,11 @@ def redact(obj):
     return obj
 
 
-def sanitized_env(env, demo=False):
+def sanitized_env(env):
     """子プロセス（claude）に渡す環境。課金経路になる変数を取り除く（デモ時のみクラウド環境のゲートウェイ設定は残す）。"""
     out = dict(env)
     for k in list(out):
-        if k in FORBIDDEN_ENV or k == OAUTH_ENV and not _truthy(out.get('QUEUE_ALLOW_OAUTH_TOKEN')):
-            if demo and k == 'ANTHROPIC_BASE_URL':
-                continue
+        if k in FORBIDDEN_ENV or k == OAUTH_ENV:
             del out[k]
     for k in ('QUEUE_TOKEN',):
         out.pop(k, None)                       # claude にキューの合言葉は渡さない
@@ -210,15 +226,13 @@ def check_settings(env, workdir):
     return probs
 
 
-def check_env(env, demo=False):
+def check_env(env):
     probs = []
     for k in FORBIDDEN_ENV:
         if (env.get(k) or '').strip():
-            if demo and k == 'ANTHROPIC_BASE_URL':
-                continue
             probs.append(f'環境変数 {k} が設定されています。サブスクではなく従量課金になりえるため実行しません。設定を消してください')
-    if (env.get(OAUTH_ENV) or '').strip() and not _truthy(env.get('QUEUE_ALLOW_OAUTH_TOKEN')):
-        probs.append(f'環境変数 {OAUTH_ENV} が設定されています（トークン認証）。通常のログイン（/login）を使ってください（許可するなら QUEUE_ALLOW_OAUTH_TOKEN=1）')
+    if (env.get(OAUTH_ENV) or '').strip():
+        probs.append(f'環境変数 {OAUTH_ENV} が設定されています（トークン認証）。通常のログイン（/login）を使ってください（この変数を許可する設定はありません）')
     return probs
 
 
@@ -243,30 +257,50 @@ def check_attestation(cfg, today=None):
     return []
 
 
-def judge_auth(info, cfg):
-    """`claude auth status` のJSONから「claude.ai のサブスク」だと確実に言えるか。-> [問題の文]（空＝確認できた）。未知の値は拒否。"""
+def _low(v):
+    return v.strip().lower() if isinstance(v, str) else None
+
+
+def judge_auth(info):
+    """`claude auth status` のJSONから「claude.ai のサブスク」だと積極的に言えるか。-> [問題の文]（空＝確認できた）。
+    許可リストはこのファイルの定数だけ（環境変数・設定では変えられない）。証拠がそろわない・未知の値は、すべて拒否。"""
     if not isinstance(info, dict):
         return ['claude auth status の出力を読めません（サブスクか確認できないため実行しません）']
     if info.get('loggedIn') is not True:
         return ['Claude Code にログインしていません。`claude` を起動して /login でMax/Proのアカウントにログインしてください']
     probs = []
-    method = str(info.get('authMethod', '')).strip().lower()
-    if method not in cfg.accept_auth:
-        probs.append(f'ログイン方式が claude.ai のサブスクと確認できません（authMethod={info.get("authMethod")!r}）。APIキー・コンソール・トークン認証・クラウド経由の可能性があるため実行しません'
-                     f'（本当にサブスクのログインなら、この値を QUEUE_ACCEPT_AUTH_METHODS に足してください）')
-    prov = info.get('apiProvider')
-    if prov is not None and str(prov).strip().lower() != 'firstparty':
-        probs.append(f'apiProvider が firstParty ではありません（{prov!r}）')
-    for k in ('subscriptionType', 'plan', 'subscription', 'organizationType'):
+    method, prov, sub = _low(info.get('authMethod')), _low(info.get('apiProvider')), _low(info.get('subscriptionType'))
+    if method not in AUTH_METHOD_ALLOWLIST:
+        probs.append(f'ログイン方式が claude.ai のサブスクと確認できません（authMethod={info.get("authMethod")!r}）。APIキー・コンソール・トークン認証・クラウド経由の可能性があるため実行しません')
+    if prov not in AUTH_PROVIDER_ALLOWLIST:
+        probs.append(f'接続先が Anthropic 直接（firstParty）と確認できません（apiProvider={info.get("apiProvider")!r}）')
+    if sub not in AUTH_SUBSCRIPTION_ALLOWLIST:
+        probs.append(f'契約がMax/Proだと確認できません（subscriptionType={info.get("subscriptionType")!r}）。サブスクだと示す項目が無い・未知の値のため実行しません')
+    for k in ('plan', 'subscription', 'organizationType'):
         v = info.get(k)
         if v not in (None, ''):
-            s = str(v).lower()
-            if not re.search(r'max|pro', s) or re.search(r'api|console|free', s):
+            sv = str(v).lower()
+            if not re.search(r'max|pro', sv) or re.search(r'api|console|free', sv):
                 probs.append(f'契約の種類がMax/Proと確認できません（{k}={v!r}）')
     for k, v in info.items():
         if re.search(r'api.?key', str(k), re.I) and v not in (None, '', False, 'none'):
             probs.append(f'認証情報に API キー系の項目があります（{k}）')
+    if probs:
+        probs.append('値は環境変数・設定では足せません。`python -m lead_engine queue verify-auth` の出力を開発者に報告してください（コードの許可リストとテストを更新して対応します）')
     return probs
+
+
+def describe_auth(info):
+    """verify-auth 用：`claude auth status` の項目を、個人情報・鍵を伏せて表示用にする（項目名はすべて出し、値は許可した項目だけ出す）。"""
+    if not isinstance(info, dict):
+        return None
+    out = {}
+    for k, v in info.items():
+        if str(k).lower() in AUTH_SHOWN_KEYS and (v is None or isinstance(v, (str, bool, int))) and not SECRET_KEY_RE.search(str(k)):
+            out[k] = v
+        else:
+            out[k] = f'<hidden:{type(v).__name__}>'
+    return out
 
 
 # ---------------------------------------------------------------- text validation (mirrors the sheet-side checks)
@@ -331,8 +365,30 @@ def extract_json(text, need=()):
         i = end
 
 
+def _s(v, n):
+    return str(v if v is not None else '').strip()[:n]
+
+
+def format_finding(f):
+    """構造化された指摘（dict）-> 1行の文。管理画面・次回の修正プロンプトに、そのまま使う。"""
+    parts = [f'[{f["severity"]}]']
+    head = '／'.join(x for x in (f.get('item'), f.get('location')) if x)
+    if head:
+        parts.append(f'【{head}】')
+    if f.get('quote'):
+        parts.append(f'引用：「{f["quote"]}」')
+    if f.get('problem'):
+        parts.append(f'問題：{f["problem"]}')
+    if f.get('fix'):
+        parts.append(f'直し方：{f["fix"]}')
+    if f.get('blocked_by'):
+        parts.append(f'blocked_by: {f["blocked_by"]}')
+    return ' '.join(parts)[:FINDING_MAX]
+
+
 def parse_audit(obj):
-    """監査JSON -> dict(scores,total,hard_fail,findings[str],passed)。形式が不正なら ValueError。"""
+    """監査JSON -> dict(scores,total,hard_fail,blocked_by,findings[str],items[dict],passed)。形式が不正なら ValueError。
+    指摘は {severity,item,location,quote,problem,fix,blocked_by}（旧形式 {severity,text} も受ける）。"""
     if not isinstance(obj, dict) or not isinstance(obj.get('scores'), dict):
         raise ValueError('scores がありません')
     sc, total = {}, 0
@@ -348,19 +404,91 @@ def parse_audit(obj):
     raw = obj.get('findings', [])
     if not isinstance(raw, list):
         raise ValueError('findings が配列ではありません')
-    findings, blocking = [], False
+    items, blocking = [], False
+    blocked = BLOCKED_FACTS if _s(obj.get('blocked_by'), 20) == BLOCKED_FACTS else ''
     for f in raw[:30]:
         if isinstance(f, dict):
-            sev, txt = str(f.get('severity', 'Major')).strip().capitalize(), str(f.get('text', '')).strip()
+            sev = str(f.get('severity', 'Major')).strip().capitalize()
+            it = dict(item=_s(f.get('item'), 30), location=_s(f.get('location'), 60), quote=_s(f.get('quote'), 120), problem=_s(f.get('problem') or f.get('text'), 300),
+                      fix=_s(f.get('fix'), 300), blocked_by=BLOCKED_FACTS if _s(f.get('blocked_by'), 20) == BLOCKED_FACTS else '')
         else:
-            sev, txt = 'Major', str(f).strip()                     # 形式が違う指摘は重く扱う
+            sev = 'Major'                                           # 形式が違う指摘は重く扱う
+            it = dict(item='', location='', quote='', problem=_s(f, 300), fix='', blocked_by='')
         if sev not in ('Critical', 'Major', 'Minor'):
             sev = 'Major'
-        if not txt:
+        if not (it['problem'] or it['fix']):
             continue
+        it['severity'] = sev
         blocking = blocking or sev in ('Critical', 'Major')
-        findings.append(f'[{sev}] {txt[:280]}')
-    return dict(scores=sc, total=total, hard_fail=hard, findings=findings, passed=(total >= PASS_SCORE and not hard and not blocking))
+        blocked = blocked or it['blocked_by']
+        items.append(it)
+    return dict(scores=sc, total=total, hard_fail=hard, blocked_by=blocked, items=items, findings=[format_finding(x) for x in items],
+                passed=(total >= PASS_SCORE and not hard and not blocking))
+
+
+def finding_key(it):
+    """同じ指摘かどうかの目安（項目＋引用または問題の頭）。"""
+    return (it.get('item', ''), nfkc(it.get('quote') or it.get('problem') or '')[:14])
+
+
+def build_feedback(au, prev_keys, prev_changes, fact_ok):
+    """監査の結果を、次の修正プロンプトに入れる文にする。指摘は番号付きで全文（切り詰めない）。繰り返しの指摘には印を付ける。"""
+    lines = [f'前回の点数：{au["total"]}点（合格は{PASS_SCORE}点以上で、Critical・Major なし）。点の低い項目：'
+             + '、'.join(f'{k}{v}/{SCORE_MAX[k]}' for k, v in sorted(au['scores'].items(), key=lambda kv: kv[1] - SCORE_MAX[kv[0]])[:3] if v < SCORE_MAX[k])]
+    if prev_changes:
+        lines.append('前回あなたが行った変更：' + '／'.join(prev_changes[:6]))
+    n = 0
+    for it in au['items']:
+        n += 1
+        rep_mark = '【繰り返し】' if finding_key(it) in prev_keys else ''
+        lines.append(f'指摘{n} {rep_mark}{format_finding(it)}')
+    if not au['items']:
+        lines.append(f'指摘なし。ただし合計{au["total"]}点で基準未満。点の低い項目を上げる書き方にする。')
+    if au.get('blocked_by'):
+        lines.append(f'監査の判定：blocked_by: {au["blocked_by"]}（事実が足りず、文面だけでは基準に届かない。事実を作って埋めない）')
+    if not fact_ok:
+        lines.append('【自動点検】本文に、確認済みの事実の文言が一字一句の「」引用として入っていません。入れてください（事実が無い場合を除く）。')
+    return '\n'.join(lines)
+
+
+def fact_quoted(body, subject, facts):
+    """本文・件名に、確認済みの事実の文言が一字一句の「」引用として1つ以上入っているか（事実が無ければ True）。"""
+    hay = nfkc('\n'.join((f.get('quote', '') if isinstance(f, dict) else str(f)) for f in (facts or [])))
+    if not hay.strip():
+        return True
+    for m in QUOTE_RE.finditer(subject + '\n' + body):
+        q = nfkc(m.group(1) or m.group(2)).strip()
+        if len(q) >= 4 and q in hay:
+            return True
+    return False
+
+
+def summarize_failure(audits, items, instruction, facts):
+    """最終ラウンドも不合格のときの、管理画面向けの日本語の要約。-> (fail_reason, next_action)。
+    next_action は NEXT_ACTIONS のどれか：事実を追加／指示を具体化／手動編集／送付見送り。"""
+    last = audits[-1]
+    bits = [f'最終（{last["round"]}回目）で{last["score_total"]}点（合格は{PASS_SCORE}点以上でCritical・Majorなし）。']
+    low = [f'{k}{v}/{SCORE_MAX[k]}' for k, v in sorted(last['scores'].items(), key=lambda kv: kv[1] - SCORE_MAX[kv[0]])[:3] if v < SCORE_MAX[k]]
+    if low:
+        bits.append('点の低い項目：' + '、'.join(low) + '。')
+    no_facts = not facts_text(facts).startswith('- ')
+    if last.get('blocked_by') or no_facts:
+        bits.append('確認済みの事実が足りず、文面を直しても基準に届きません。')
+    if last['hard_fail']:
+        bits.append('重大な欠陥（送ると問題になる表現）が残っています。')
+    top = sorted(items, key=lambda x: {'Critical': 0, 'Major': 1, 'Minor': 2}[x['severity']])[:3]
+    if top:
+        bits.append('主な指摘：' + ' ／ '.join(f'（{x["severity"]}）' + '・'.join(y for y in (x['item'], x['location']) if y) + '：' + (x['problem'] or x['fix'])[:70] for x in top))
+    reason = ''.join(bits)[:FAIL_REASON_MAX]
+    if last.get('blocked_by') or no_facts:
+        act = '事実を追加'
+    elif last['hard_fail'] or any(x['severity'] == 'Critical' for x in items):
+        act = '送付見送り'
+    elif len(nfkc(instruction).strip()) < 15 or VAGUE_INSTRUCTION_RE.search(nfkc(instruction).strip()):
+        act = '指示を具体化'
+    else:
+        act = '手動編集'
+    return reason, act
 
 
 # ---------------------------------------------------------------- locks / other work
@@ -511,9 +639,9 @@ def fill(tpl, **kw):
 
 
 class Runner:
-    def __init__(self, dd, env=None, demo=False, clock=time.time, sleep=time.sleep, run_proc=None, list_procs=None, gas=None, today=None):
+    def __init__(self, dd, env=None, clock=time.time, sleep=time.sleep, run_proc=None, list_procs=None, gas=None, today=None):
         self.env = dict(os.environ if env is None else env)
-        self.dd, self.cfg, self.demo = dd, Config(self.env), demo
+        self.dd, self.cfg = dd, Config(self.env)
         self.clock, self.sleep = clock, sleep
         self.list_procs = list_procs or list_other_claude
         self.workdir = os.path.join(dd, 'queue-work')
@@ -525,7 +653,7 @@ class Runner:
         self.last_call = 0.0
         self.flags = None
         self.auth_info = None
-        self.child_env = sanitized_env(self.env, demo)
+        self.child_env = sanitized_env(self.env)
         self.stats = dict(calls=0, claims=0)
 
     # ---- logging
@@ -632,25 +760,48 @@ class Runner:
             raise CallError(cerr or f'exit={rc} is_error={is_err}')
         meta['outcome'] = 'ok'
         self.log('claude_call', **meta)
+        if _truthy(self.env.get('QUEUE_TRACE')):                    # 診断用（手元のログだけ）。プロンプトと出力の全文を残す。認証の判断には使わない
+            self.log('trace', item=item_id, kind=kind, model=model, prompt=prompt, result=res)
         return res, meta
+
+    # ---- verify-auth
+    def verify_auth(self):
+        """`claude auth status` の項目を（伏せて）出し、コードの許可リストで通るかを判定する。claude の文面処理も、キューへの通信もしない。
+        -> dict(code, accepted, problems, fields, keys, env_problems)"""
+        path = self.claude_path()
+        if not path:
+            return dict(code=EXIT_CONFIG, accepted=False, problems=['claude コマンドが見つかりません（Claude Code を公式インストーラで入れてください）'], fields=None, keys=[], env_problems=[])
+        try:
+            info, rc = self.auth_status()
+        except CallError:
+            info, rc = None, None
+        probs = self.auth_problems(info)
+        if rc != 0:
+            probs.insert(0, '`claude auth status` が正常に終わりませんでした（終了コード ' + str(rc) + '）')
+        env_probs = self.env_problems() + check_settings(self.env, self.workdir)
+        accepted = not probs and not env_probs
+        self.log('verify_auth', accepted=accepted, exit=rc, fields=describe_auth(info), problems=probs, env_problems=env_probs)
+        return dict(code=EXIT_OK if accepted else EXIT_REFUSED, accepted=accepted, problems=probs, env_problems=env_probs,
+                    fields=describe_auth(info), keys=sorted(info.keys()) if isinstance(info, dict) else [], auth_status_exit=rc)
+
+    # ---- 検査の差し込み口（本番は固定。テスト専用のサブクラスだけが上書きする。CLI・環境変数・設定からは変えられない）
+    def env_problems(self):
+        return check_env(self.env)
+
+    def attest_problems(self):
+        return check_attestation(self.cfg, self.today)
+
+    def auth_problems(self, info):
+        return judge_auth(info)
 
     # ---- preflight
     def preflight(self, check_claude=True):
         """-> dict(ok, code, problems, info)。env/設定/確認ファイルの検査を、claude の実行より先に行う。"""
         c, probs, info = self.cfg, [], {}
-        demo = self.demo
-        if demo:
-            if self.env.get('QUEUE_DEMO_ENV') != 'cloud-sandbox':
-                return dict(ok=False, code=EXIT_REFUSED, problems=['--demo-allow-cloud-session は QUEUE_DEMO_ENV=cloud-sandbox のときだけ使えます（オーナーのPCでは使えません）'], info={})
-            banner = '!!! デモ用：サブスクの確認を省略しています（クラウドのサンドボックス専用。オーナーのPCでは使えません） !!!'
-            print(banner, file=sys.stderr)
-            self.log('demo_bypass', warning=banner, bypassed=['ANTHROPIC_BASE_URL', 'authMethod', 'usage-credits-attestation'])
-            info['demo_bypass'] = True
-        probs += check_env(self.env, demo)
+        probs += self.env_problems()
         os.makedirs(self.workdir, exist_ok=True)
         probs += check_settings(self.env, self.workdir)
-        if not demo:
-            probs += check_attestation(c, self.today)
+        probs += self.attest_problems()
         refusal = list(probs)
         config = []
         if not c.url or not c.token:
@@ -671,13 +822,10 @@ class Runner:
             info['auth_status_exit'] = rc
             info['auth_status'] = redact(ai) if isinstance(ai, dict) else None
             self.auth_info = ai
-            if rc != 0 and not (demo and isinstance(ai, dict) and ai.get('loggedIn')):
+            if rc != 0:
                 refusal.append('`claude auth status` がログイン済みを返しませんでした。`claude` を起動して /login でログインしてください')
-            elif demo:
-                if not (isinstance(ai, dict) and ai.get('loggedIn') is True):
-                    refusal.append('デモ環境でも claude にログインしている必要があります')
             else:
-                refusal += judge_auth(ai, c)
+                refusal += self.auth_problems(ai)
         info['lock'] = self.lock.info()
         info['usage_credits_reminder'] = 'Settings > Usage の「追加使用量（usage credits）」は必ずOFFのままにしてください（コードからは確認できません）'
         code = EXIT_REFUSED if refusal else EXIT_CONFIG if config else EXIT_OK
@@ -776,40 +924,56 @@ class Runner:
         ftxt = facts_text(facts)
         subject, body = str(it.get('subject') or ''), str(it.get('body') or '')
         t_rev, t_aud = _template('revise.md'), _template('audit.md')
-        audits, feedback, usage_rounds, final = [], '', 0, None
+        common = dict(BANNED='、'.join(OUTREACH_BANNED), SAFE_MERITS=SAFE_MERITS)
+        audits, feedback, usage_rounds, final, prev_keys, last_au = [], '', 0, None, set(), None
         for rnd in range(1, self.cfg.max_rounds + 1):
-            fb = f'# 直前の監査の指摘（これを直す）\n{feedback}' if feedback else ''
-            prompt = fill(t_rev, BANNED='、'.join(OUTREACH_BANNED), CHANNEL=ch, FACTS=ftxt, SUBJECT=subject, BODY=body.replace('<<<', '＜＜＜'), INSTRUCTION=instr, FEEDBACK=fb)
+            fb = f'# 直前の監査の指摘（番号ごとに1つずつ直す。finding_log に番号ごとの対応を書く）\n{feedback}' if feedback else ''
+            prompt = fill(t_rev, CHANNEL=ch, FACTS=ftxt, SUBJECT=subject, BODY=body.replace('<<<', '＜＜＜'), INSTRUCTION=instr, FEEDBACK=fb, **common)
 
             def check_rev(o):
                 if not isinstance(o.get('body'), str):
                     raise ValueError('body がありません')
                 s = o.get('subject', '')
                 pr = validate_revision(s, o['body'], ch, facts, instr, self.cfg.max_body)
-                return dict(subject=str(s).replace('\r', ' ').replace('\n', ' ').strip(), body=o['body'], changes=[str(c)[:200] for c in (o.get('changes') or [])][:10] if isinstance(o.get('changes'), list) else []), pr
+                flog = []
+                for e in (o.get('finding_log') if isinstance(o.get('finding_log'), list) else [])[:30]:
+                    if isinstance(e, dict):
+                        flog.append(dict(no=e.get('no'), status=_s(e.get('status'), 20), how=_s(e.get('how'), 200)))
+                return dict(subject=str(s).replace('\r', ' ').replace('\n', ' ').strip(), body=o['body'], finding_log=flog,
+                            changes=[str(c)[:200] for c in (o.get('changes') or [])][:10] if isinstance(o.get('changes'), list) else []), pr
             rev, _ = self.llm_json(it, 'revise', prompt, self.cfg.revise_model, ('body',), check_rev)
-            aprompt = fill(t_aud, CHANNEL=ch, FACTS=ftxt, SUBJECT=rev['subject'], BODY=rev['body'].replace('<<<', '＜＜＜'))
+            aprompt = fill(t_aud, CHANNEL=ch, FACTS=ftxt, SUBJECT=rev['subject'], BODY=rev['body'].replace('<<<', '＜＜＜'), **common)
             au, ameta = self.llm_json(it, 'audit', aprompt, self.cfg.audit_model, ('scores',), lambda o: (parse_audit(o), []))
             usage_rounds += 1
             rec = dict(round=rnd, model=self.cfg.audit_model, score_total=au['total'], scores=au['scores'], hard_fail=au['hard_fail'], findings=au['findings'],
-                       status='合格' if au['passed'] else '不合格')
+                       blocked_by=au['blocked_by'], status='合格' if au['passed'] else '不合格')
             audits.append(rec)
-            final = rev
-            self.log('round', item=iid, round=rnd, score=au['total'], passed=au['passed'], hard_fail=au['hard_fail'], changes=rev['changes'])
+            final, last_au = rev, au
+            fact_ok = fact_quoted(rev['body'], rev['subject'], facts)
+            self.log('round', item=iid, round=rnd, score=au['total'], passed=au['passed'], hard_fail=au['hard_fail'], blocked_by=au['blocked_by'], scores=au['scores'],
+                     findings=au['findings'], changes=rev['changes'], finding_log=rev['finding_log'], fact_quoted=fact_ok, subject=rev['subject'], body=rev['body'])
             try:
-                self.gas.call('queue_partial', 依頼ID=iid, lease_id=it['lease_id'], round=rnd, partial=dict(new_version=dict(subject=rev['subject'], body=rev['body']), audit=rec, changes=rev['changes']))
+                self.gas.call('queue_partial', 依頼ID=iid, lease_id=it['lease_id'], round=rnd, partial=dict(new_version=dict(subject=rev['subject'], body=rev['body']), audit=rec, changes=rev['changes'],
+                                                                                               finding_log=rev['finding_log']))
             except GasError as e:
                 self.log('partial', item=iid, round=rnd, ok=False, error=str(e))
             if au['passed']:
                 break
-            feedback = '\n'.join(au['findings']) or f'合計{au["total"]}点で基準（{PASS_SCORE}点）未満'
+            feedback = build_feedback(au, prev_keys, rev['changes'], fact_ok)
+            prev_keys |= {finding_key(x) for x in au['items']}
             subject, body = rev['subject'], rev['body']
-        return dict(依頼ID=iid, lease_id=it['lease_id'], 対象version=it.get('対象version'), status='完了', new_version=dict(subject=final['subject'], body=final['body']),
-                    audits=audits, error='', usage=dict(rounds=usage_rounds, note=METHOD_JA + '：Claude Code サブスクリプション内の利用（請求額ではない）'))
+        res = dict(依頼ID=iid, lease_id=it['lease_id'], 対象version=it.get('対象version'), status='完了', new_version=dict(subject=final['subject'], body=final['body']),
+                   audits=audits, error='', fail_reason='', next_action='',
+                   usage=dict(rounds=usage_rounds, note=METHOD_JA + '：Claude Code サブスクリプション内の利用（請求額ではない）'))
+        if audits[-1]['status'] != '合格':
+            res['fail_reason'], res['next_action'] = summarize_failure(audits, last_au['items'], instr, facts)
+            self.log('fail_summary', item=iid, fail_reason=res['fail_reason'], next_action=res['next_action'])
+        return res
 
     @staticmethod
     def release_result(it, why=''):
-        return dict(依頼ID=it['依頼ID'], lease_id=it['lease_id'], 対象version=it.get('対象version'), status='保留', error=why[:150], audits=[], usage=dict(rounds=0, note=why[:100]))
+        return dict(依頼ID=it['依頼ID'], lease_id=it['lease_id'], 対象version=it.get('対象version'), status='保留', error=why[:150], audits=[], fail_reason='', next_action='',
+                    usage=dict(rounds=0, note=why[:100]))
 
     # ---- run
     def run(self, out=print):
@@ -872,7 +1036,7 @@ class Runner:
                 continue
             except ItemError as e:
                 res = dict(依頼ID=it['依頼ID'], lease_id=it['lease_id'], 対象version=it.get('対象version'), status='エラー', new_version=None, audits=[], error=str(e)[:150],
-                           usage=dict(rounds=0, note=''))
+                           fail_reason='修正または監査の結果を、形式どおりに得られませんでした（' + str(e)[:150] + '）', next_action='手動編集', usage=dict(rounds=0, note=''))
             results.append(res)
             last = res['audits'][-1] if res.get('audits') else {}
             summary['items'].append(dict(依頼ID=res['依頼ID'], status=res['status'], rounds=len(res['audits']), score=last.get('score_total'), audit=last.get('status'), error=res.get('error', '')))
@@ -902,10 +1066,11 @@ class Runner:
 
 
 # ---------------------------------------------------------------- CLI entry
-def cli(sub, dd, env=None, demo=False, out=print):
+def cli(sub, dd, env=None, out=print, runner_cls=None):
+    """runner_cls はテスト専用（scripts/queue-e2e.py が使う）。`python -m lead_engine` からは渡せない。"""
     env = dict(os.environ if env is None else env)
     try:
-        rn = Runner(dd, env, demo=demo)
+        rn = (runner_cls or Runner)(dd, env)
         if sub == 'preflight':
             pf = rn.preflight()
             out(json.dumps(redact(dict(ok=pf['ok'], code=pf['code'], problems=pf['problems'], info=pf['info'])), ensure_ascii=False, indent=1, default=str))
@@ -917,6 +1082,17 @@ def cli(sub, dd, env=None, demo=False, out=print):
         if sub == 'status':
             out(json.dumps(redact(rn.status()), ensure_ascii=False, indent=1, default=str))
             return EXIT_OK
+        if sub == 'verify-auth':
+            va = rn.verify_auth()
+            out(json.dumps(va, ensure_ascii=False, indent=1, default=str))
+            if va['accepted']:
+                print('OK: サブスクのログインと確認できました（コードの許可リストに一致）。', file=sys.stderr)
+            else:
+                for p in va['problems'] + va['env_problems']:
+                    print('NG: ' + p, file=sys.stderr)
+                print('\n【オーナーへのお願い】上の JSON の "fields" と "keys" をそのまま（コピーして）開発者に報告してください。トークン・メールアドレス等は含まれません（値は許可した項目だけ表示し、他は伏せています）。\n'
+                      '開発者が内容を確認し、問題がなければ、コードの許可リストとテストを更新します。環境変数や設定ファイルで許可を足すことはできません。初回に拒否されるのは正常な動作です。', file=sys.stderr)
+            return va['code']
         code, summary = rn.run()
         out(json.dumps(redact(summary), ensure_ascii=False, indent=1, default=str))
         if summary.get('refused'):
