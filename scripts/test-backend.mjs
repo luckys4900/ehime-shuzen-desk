@@ -3,6 +3,8 @@
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { runAdminTests } from './test-admin-suite.mjs';
+import { buildGas } from './build-gas.mjs';
 
 // 営業台帳を導入する前（PR #2 時点）の見出し。新しい定数からではなく、実物のコピーを固定値で持つ
 const LEGACY_CASE_HEADERS = ['受付日時', '案件番号', 'サービス', 'サービス区分', '会社名', 'ご担当者名', '電話番号', 'メールアドレス', '業種', '物件エリア', '物件住所', '物件・建物種別', '使用状況', '売却工程', '物件の状況', '緊急度', '普段の施工会社で対応できない理由', '希望時期', '相談の種類', '相談内容', '補足説明', '写真枚数', '写真フォルダ', '流入元', '入口コピー', '送信元ページ', '対応状況', '初回返信（first_reply_at）', '対応可否回答（feasibility_at）', '現調日確定（site_visit_scheduled_at）', '現調実施（site_visit_at）', '見積提出予定（quote_due_at）', '見積提出（quote_at）', '発注（ordered_at）', '着工（work_start_at）', '完了（completed_at）', '写真報告（report_at）', '見積金額', '成約', '成約金額', '粗利', '再依頼', 'メモ'];
@@ -1005,8 +1007,8 @@ t('wrappers without a dialog (no UI available) never delete', () => {
 });
 t('新しい列: 営業活動 の 所要時間(分)・経費(円) と 報酬台帳 の 成約日 are appended at the END; setupSales migrates existing sheets', () => {
   const { env, hdr } = makeEnv();
-  assert.deepEqual(J(env.ACTIVITY_HEADERS.slice(-10, -7)), ['承認日時', '所要時間(分)', '経費(円)']); assert.equal(env.FEE_HEADERS.at(-1), '成約日');
-  assert.equal(env.FEE_HEADERS.at(-2), 'メモ');
+  assert.deepEqual(J(env.ACTIVITY_HEADERS.slice(-10, -7)), ['承認日時', '所要時間(分)', '経費(円)']); assert.deepEqual(J(env.FEE_HEADERS.slice(-2)), ['成約日', '要再計算']);   // 末尾に追加（既存の列名・順序は変えない）
+  assert.equal(env.FEE_HEADERS.at(-3), 'メモ');
   const old = makeEnv();
   old.hdr['営業活動'] = old.hdr['営業活動'].slice(0, -2); old.hdr['報酬台帳'] = old.hdr['報酬台帳'].slice(0, -1);
   old.env.setupSales(); old.env.setupSales();
@@ -1237,7 +1239,7 @@ t('installTodayTrigger creates one daily trigger for buildTodayActions (re-run r
   env.ScriptApp = { getProjectTriggers: () => made.filter((x) => !deleted.includes(x)).map((x) => ({ getHandlerFunction: () => x.fn, _x: x })), deleteTrigger: (t) => deleted.push(t._x),
     newTrigger: (fn) => { const x = { fn }; const b = { timeBased: () => b, everyDays: () => b, atHour: () => b, inTimezone: (z) => { x.tz = z; return b; }, create: () => { made.push(x); } }; return b; } };
   env.installTodayTrigger(); env.installTodayTrigger();
-  assert.equal(made.length - deleted.length, 1); assert.equal(made[0].fn, 'buildTodayActions'); assert.equal(made[0].tz, 'Asia/Tokyo');
+  assert.equal(made.length - deleted.length, 1); assert.equal(made[0].fn, 'buildTodayActionsTrigger_'); assert.equal(made[0].tz, 'Asia/Tokyo');
 });
 
 // ---------- アウトバウンド営業（Gmail 下書き・返信・引き継ぎ・指標・時間・商談報告）。すべて架空のデータ（example.com） ----------
@@ -1374,7 +1376,7 @@ t('sync: every category applies only its own effect (stage, dates, reply text, �
   assert.ok(x.row('返信下書き文').includes('候補1：') && x.row('返信下書き文').includes(SB)); assert.equal(x.E.cal.createCalls, 0); assert.equal(x.E.rows['案件'].length, 0);
   x = run(FX['資料希望']); assert.equal(x.E.co(0, '営業段階'), '返信あり'); assert.equal(x.row('状態'), '新着'); assert.ok(x.row('返信下書き文').includes('資料'));
   x = run(FX['具体的な案件相談']);                                                                      // 高速ルート
-  assert.equal(x.E.co(0, '営業段階'), '案件相談'); assert.equal(x.row('状態'), '施工パートナー確認待ち'); assert.match(x.row('案件番号'), /^MAT-\d{8}-001$/);
+  assert.equal(x.E.co(0, '営業段階'), '案件相談'); assert.equal(x.row('状態'), '施工パートナー確認待ち'); assert.match(x.row('案件番号'), /^MAS-\d{8}-001$/);
   assert.equal(x.E.rows['案件'].length, 1); assert.equal(val(x.E, '案件', 0, '法人ID'), 'C-0001'); assert.equal(val(x.E, '案件', 0, '営業段階'), '案件相談'); assert.equal(val(x.E, '案件', 0, 'メールアドレス'), ''); assert.equal(val(x.E, '案件', 0, 'ご担当者名'), '');
   assert.ok(x.row('施工側確認事項').includes('施工パートナー')); assert.ok(/工事の可否・金額・工期をお約束するものではありません/.test(x.row('返信下書き文')));
   x = run(FX['将来の見込み']); assert.equal(x.E.co(0, '営業段階'), '返信あり'); assert.ok(x.E.co(0, '再営業予定日'));
@@ -1484,7 +1486,7 @@ t('menu: time logging dialogs record minutes; the hourly sync trigger is OFF by 
     newTrigger: (fn) => { const x = { fn }; const b = { timeBased: () => b, everyHours: (n) => { x.hours = n; return b; }, create: () => { made.push(x); } }; return b; } };
   env.onOpen(); env.setupSales(); assert.equal(made.length, 0);                    // 既定はオフ
   env.installOutreachSyncTrigger(); env.installOutreachSyncTrigger();
-  assert.equal(made.length - deleted.length, 1); assert.equal(made[0].fn, 'syncOutreachThreads'); assert.equal(made[0].hours, 1); assert.equal(typeof env.syncOutreachThreads, 'function');
+  assert.equal(made.length - deleted.length, 1); assert.equal(made[0].fn, 'syncOutreachThreadsTrigger_'); assert.equal(made[0].hours, 1); assert.equal(typeof env.syncOutreachThreads, 'function');
 });
 t('importMeetingReport_: labelled LINE text → 商談報告 columns, unknown labels → メモ, everything via cell_, dropdown values validated', () => {
   const E = ob(); const { env } = E;
@@ -2145,7 +2147,7 @@ t('営業画面（返信カード）: 返信の下書きを作成（先に文面
 });
 t('営業画面（施工パートナー確認待ちカード）: 確認依頼文を表示／回答を記録（返信・案件・リード→施工能力の台帳）', () => {
   const E = ob(2); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
-  E.flow(FX['具体的な案件相談']); const caseNo = val(E, '返信', 0, '案件番号'); assert.match(caseNo, /^MAT-/);
+  E.flow(FX['具体的な案件相談']); const caseNo = val(E, '返信', 0, '案件番号'); assert.match(caseNo, /^MAS-/);
   const pc = J(env.sidebarData()).partner.find((x) => x.id === 'R-00001'); assert.ok(pc); assert.equal(pc.kind, 'reply'); assert.equal(pc.state, '施工パートナー確認待ち');
   const tx = J(env.sbPartnerText('R-00001')); assert.equal(tx.ok, true); assert.ok(tx.text.includes('【確認依頼】') && tx.line.length <= 400);
   assert.equal(env.sbPartnerAnswer('R-00001', '謎', '').error, 'invalid'); assert.equal(env.sbPartnerAnswer('R-00001', '対応不可', '').error, 'invalid');              // 対応不可・条件付きは理由が必要
@@ -2389,5 +2391,6 @@ t('F-4 a refusal mixed with ANY request (資料・見積・相談・依頼・送
     assert.equal(R[H.indexOf('分類')], '判断不能'); assert.equal(R[H.indexOf('状態')], '新着'); assert.notEqual(R[H.indexOf('状態')], '対応済み'); assert.equal(co[C.indexOf('再連絡禁止')], true);
   }
 });
+runAdminTests(t, assert).buildChecks(buildGas);
 console.log(`backend tests passed: ${passed}`);
 }

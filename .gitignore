@@ -19,3 +19,7 @@ capability.json
 capability.json.prev
 *.jsonl
 proposals*/
+dist-gas/
+dist-demo/
+dist-preview/
+__pycache__/

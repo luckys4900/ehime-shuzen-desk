@@ -1,3 +1,20 @@
+# ファイル構成と3つのプロジェクト（重要）
+
+このフォルダのコードは、**3つの Apps Script プロジェクト**に分けて使います（`node scripts/build-gas.mjs` で `dist-gas/` に組み立て。手順は `docs/PRODUCTION_SETUP_GUIDE.md` 第3節）。
+
+| ファイル | 入れる先 | 内容 |
+|---|---|---|
+| `Code.gs` | ① 公開受付・② 管理画面 | 台帳・フォーム受付・営業の中核（`doPost`/`doGet` は `@intake-entry` の区間。②のビルドでは除かれる） |
+| `Review.gs` | ①・② | 文面の版管理・監査の取り込み・修正依頼キュー（`queue_export`/`queue_import`/`queue_status`/`queue_heartbeat`/`queue_partial`）。AIの呼び出し・APIキーは含まない |
+| `Sales.gs`・`Ai.gs`・`AdminApp.gs`・`admin.html` | ② 管理画面だけ | 営業先評価・承認・フォーム／電話・パートナー連携・設定・AI（既定オフ）・管理画面のAPI（すべて `requireRole_('ADMIN')` から始まる）・画面 |
+| （`backend/partner-app/`） | ③ パートナー | 別プロジェクト（`PartnerApp.gs`・`partner.html`） |
+
+- ①の `appsscript.json` に Gmail・カレンダーの権限はありません。②は実行＝アクセスしたユーザー／アクセス＝自分のみ。**スクリプト プロパティ `ADMIN_EMAILS` が空だと、②はすべて拒否します。**
+- 番号：①は `MAT-`／`PTN-`、②は `MAS-`（営業の返信から作る案件）と `C-`／`A-`／`R-`／`F-`／`M-`。連番のカウンタが別プロジェクトにあるため、番号の種類で重ならないようにしています。
+- 下の説明のうち「単体のプロジェクトに `Code.gs` を貼る」手順は、①公開受付の作り方です。メニュー・サイドバー・管理画面は、台帳に紐づけた②で使います。
+
+---
+
 # 案件受付バックエンド（Google Apps Script）
 
 2つのサイト（`/repair/` 愛媛修繕デスク、`/sale-support/` 売却前おまかせデスク）の案件相談フォームから届いた内容を、**1つの受け側**で次の流れで受け付ける最小構成です。サイトごとに受け側を複製しません。

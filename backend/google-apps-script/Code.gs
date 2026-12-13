@@ -37,13 +37,29 @@ var STAGE_MAP = { '案件受付': '案件相談', '内容確認': '案件相談'
 // ---- 営業台帳（法人／営業活動／報酬台帳）。案件とは別シートで管理する ----
 var COMPANY_HEADERS = ['法人ID', '法人名', '法人名(正規化)', '業種区分', '所在地(市町)', '公式URL', '公開連絡先', '営業受付条件', '法人番号', '取得元URL', '取得日', '検証状態', '除外', 'スコア合計', 'スコア根拠', '優先度', '営業段階', '担当者', '最終接触日', '次回行動', '次回行動日', '再営業予定日', '失注理由', '担当変更履歴', 'メモ',
   // アウトバウンド営業（Gmail下書き）用。アドレスは公開情報から人が確認したものだけを入れ、推測しない
-  '営業用メール', '営業用メール取得元', '再連絡禁止', '最終下書き日', '提案チャネル', '提案文面', '提案電話台本', '営業ウェーブ', '電話不可'];
+  '営業用メール', '営業用メール取得元', '再連絡禁止', '最終下書き日', '提案チャネル', '提案文面', '提案電話台本', '営業ウェーブ', '電話不可',
+  // 問い合わせフォームの営業連絡用（公開ページで確認した問い合わせフォームのURL。人が確認して入れる）
+  '問い合わせフォームURL'];
 var COMPANY_STAGES = ['未接触', '接触済み', '返信あり', '商談', '案件相談', '失注'];
+// ---- 営業先の評価（会社の評価）と文面監査（文面の評価）は別のデータとして持つ。人の承認は文面監査の行に残す ----
+var PROSPECT_SHEET = '営業先評価';
+var PROSPECT_HEADERS = ['評価ID', '実行日', '取込ID', '法人ID', '法人名', '業種', '市町', 'ゲート', '修繕需要との適合性', '継続発注の可能性', '施工能力との一致', '需要仮説の根拠', '営業経路の明確さ', '提案内容の差別化', '合計', '優先順位', '営業する理由', '需要仮説', '根拠URL', '確認日', '確認済み事実', '推測', '未確定事項', '推奨チャネル', '推奨LP', '取込日時'];
+var AUDIT_SHEET = '文面監査';
+var AUDIT_SCORE_KEYS = ['個別最適化', '相手企業のメリット', '事実・根拠の正確性', '信頼感・自然さ', '押し売り感の少なさ', '返信・相談のしやすさ', '簡潔さ'];
+var AUDIT_HEADERS = ['監査ID', '法人ID', 'チャネル', '版', '件名', '本文', '合計点'].concat(AUDIT_SCORE_KEYS).concat(['重大欠陥', '指摘', '状態', '承認', '承認者', '承認日時', '修正履歴', '取込日時', '不合格理由', '対応案']);
+var AUDIT_CHANNELS = ['email', 'form', 'phone'];
+var AUDIT_STATES = ['合格', '不合格', '未監査'];     // 未監査＝AIが書き直した新しい版（監査が済むまで承認できない）
+var QUEUE_SHEET = '修正依頼';
+var QUEUE_HEADERS = ['依頼ID', '法人ID', 'channel', '対象version', '修正指示', '監査基準', '状態', '結果version', '依頼者', '依頼日時', '処理日時', 'エラー内容', 'lease_id', 'lease_expires', '途中回数', '途中結果'];
+var AI_SHEET = 'AI利用';
+var AI_HEADERS = ['日時', '種別', 'モデル', '法人ID', 'チャネル', '入力トークン', '出力トークン', '費用(USD概算)', '結果', 'メモ'];
+var QUEUE_NEXT_ACTIONS = ['事実を追加', '指示を具体化', '手動編集', '送付見送り'];
+var AUDIT_APPROVALS = ['承認済み', '保留', '除外', '要再監査', '要再確認'];
 var ACTIVITY_HEADERS = ['活動ID', '日時', '法人ID', '担当者', '手段', '内容要約', '結果', '次回行動', '次回行動日', '承認者', '承認日時', '所要時間(分)', '経費(円)',
   'スレッドID', '下書きID', '参照タグ', '送信状態', '送信日時', '経路', 'メッセージID'];
 var SEND_STATES = ['下書き', '送信済み', '取消'];
 var ACTIVITY_METHODS = ['メール', '電話', '訪問', 'フォーム', 'その他'];
-var FEE_HEADERS = ['報酬ID', '案件ID', '法人ID', '施工パートナーID', '成約金額(税抜)', '報酬率', '報酬額(税抜)', '消費税', '報酬額(税込)', '報酬発生条件', '請求日', '入金予定日', '入金日', '入金額', '差異', '状態', '根拠(契約書・合意の所在)', 'メモ', '成約日'];
+var FEE_HEADERS = ['報酬ID', '案件ID', '法人ID', '施工パートナーID', '成約金額(税抜)', '報酬率', '報酬額(税抜)', '消費税', '報酬額(税込)', '報酬発生条件', '請求日', '入金予定日', '入金日', '入金額', '差異', '状態', '根拠(契約書・合意の所在)', 'メモ', '成約日', '要再計算'];
 var FEE_STATES = ['未請求', '請求済', '入金済', '差異あり', '取消'];
 var PARTNER_STATUSES = ['INTERVIEW_PENDING', 'YELLOW', 'GREEN', 'RED', 'TEST_READY'];
 var COMPANY_ID_RE = /^C-\d{4,}$/;
@@ -106,6 +122,8 @@ var REPORT_QUOTE = ['あり', 'なし', '検討中'];
 var REPORT_RESULT = ['継続商談', '見積依頼', '成約', '失注', '保留'];
 var WAVES = ['1', '2', '3+'];
 
+/** 画面・メニューから呼べる公開関数の最初に置く。管理プロジェクト（requireRole_ がある）では ADMIN だけ通す。公開受付プロジェクトには画面が無いので何もしない */
+function guardAdmin_() { if (typeof requireRole_ === 'function') requireRole_('ADMIN'); }
 function props_() { return PropertiesService.getScriptProperties(); }
 function prop_(k, dflt) { var v = props_().getProperty(k); return v === null || v === undefined || v === '' ? dflt : v; }
 function json_(obj) { return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON); }
@@ -133,6 +151,7 @@ var PUBLIC_TEXT_COLUMNS = ['会社名', 'ご担当者名', 'メールアドレ�
   '会社名・屋号', '所在地', '対応できる作業', '保有している許可・資格', '対応可能なエリア', 'その他'];
 // リード候補の列：日付らしい値（2026-12-25 など）・数字始まりの値が Sheets に日付・数値へ変えられないよう、文字列として保存する
 PUBLIC_TEXT_COLUMNS = PUBLIC_TEXT_COLUMNS.concat(LEAD_HEADERS.filter(function (h) { return h !== 'demand_level'; }));
+PUBLIC_TEXT_COLUMNS = PUBLIC_TEXT_COLUMNS.concat(['評価ID', '実行日', '取込ID', '法人名', '業種', '市町', 'ゲート', '優先順位', '営業する理由', '需要仮説', '根拠URL', '確認日', '確認済み事実', '推測', '未確定事項', '推奨チャネル', '推奨LP', '取込日時', '監査ID', 'チャネル', '版', '件名', '本文', '指摘', '承認', '承認者', '承認日時', '修正履歴', '不合格理由', '対応案', '依頼ID', 'channel', '対象version', '修正指示', '監査基準', '依頼者', '依頼日時', '処理日時', 'エラー内容', 'lease_id', 'lease_expires', '結果version', '途中結果']);
 // 返信（先方の文）・商談報告（LINE の貼り付け）など外から来る自由記述
 PUBLIC_TEXT_COLUMNS = PUBLIC_TEXT_COLUMNS.concat(['差出人', '抜粋', '根拠', '返信下書き文', '日程候補', '施工側確認事項', '顧客が困っている業務', '現在の施工業者・外注体制', '不足している工種', '希望する対応条件', '次回の営業機会', '失注理由', '営業用メール', '営業用メール取得元', '提案文面', '提案電話台本', '変更前', '変更後', '理由', '変更者', 'ステップ', '内容', '根拠', '確認者']);
 /** Sheets が文字列以外（数式・数値・日付・時刻・割合・真偽値）や別の値に変えうる、または先頭の空白が意味を持つ値か */
@@ -162,6 +181,7 @@ var YEN_ERROR = '金額が不正（1〜9,000,000,000 の整数の円。数字だ
 
 /** 初回のみ実行：台帳スプレッドシートと写真フォルダを作成し、設定を保存する */
 function setup() {
+  guardAdmin_();
   var p = props_();
   if (!p.getProperty('SHEET_ID')) {
     var ss = SpreadsheetApp.create('愛媛修繕デスク・売却前おまかせデスク 案件台帳');
@@ -188,6 +208,7 @@ function setup() {
 
 /** 既存の台帳に営業台帳（法人／営業活動／報酬台帳）を追加する。何度実行しても安全（足りないものだけ作る） */
 function setupSales() {
+  guardAdmin_();
   var ss = SpreadsheetApp.openById(prop_('SHEET_ID'));
   ensureSalesSheets_(ss);
   return { ok: true };
@@ -225,6 +246,7 @@ function ensureSalesSheets_(ss) {
   setList_(ensureSheet_(ss, '報酬台帳', FEE_HEADERS), FEE_HEADERS, '状態', FEE_STATES);
   setList_(ensureSheet_(ss, 'リード候補', LEAD_HEADERS), LEAD_HEADERS, '判断', LEAD_DECISIONS);
   ensureSheet_(ss, HISTORY_SHEET, HISTORY_HEADERS); ensureSheet_(ss, RUN_SHEET, RUN_HEADERS);
+  ensureSheet_(ss, AI_SHEET, AI_HEADERS); setList_(ensureSheet_(ss, QUEUE_SHEET, QUEUE_HEADERS), QUEUE_HEADERS, '状態', ['未処理', '処理中', '完了', 'エラー', '取消', '旧版のため破棄']); ensureSheet_(ss, PROSPECT_SHEET, PROSPECT_HEADERS); setList_(ensureSheet_(ss, AUDIT_SHEET, AUDIT_HEADERS), AUDIT_HEADERS, '状態', AUDIT_STATES);
   ensureCapabilitySheet_(ss);
   setList_(ss.getSheetByName('営業活動'), ACTIVITY_HEADERS, '送信状態', SEND_STATES);
   setList_(ss.getSheetByName('法人'), COMPANY_HEADERS, '営業ウェーブ', WAVES);
@@ -2011,7 +2033,7 @@ function blockCompany_(cid, who, now) {
 function createCaseFromReply_(comp, replyId, excerpt, now) {
   var sheet = SpreadsheetApp.openById(prop_('SHEET_ID')).getSheetByName('案件');
   if (!sheet) return '';
-  var c = comp.row.o, id = nextId_(prop_('CASE_PREFIX', 'MAT'), now), trades = extractTrades_(excerpt).join('、');
+  var c = comp.row.o, id = nextId_(prop_('ADMIN_CASE_PREFIX', 'MAS'), now), trades = extractTrades_(excerpt).join('、');   // 管理側（営業の返信から作る案件）は MAS-…。公開受付（MAT-…）と連番のカウンタが別のプロジェクトにあるため、接頭辞を分けて番号の重複を防ぐ
   var tm = RE_TIME.exec(nfkc_(excerpt));
   appendObj_(sheet, headersOf_(sheet), { '受付日時': nowStr_(now), '案件番号': id, 'サービス': '愛媛修繕デスク', 'サービス区分': 'repair_desk', '会社名': str_(c['法人名'], 200), '業種': str_(c['業種区分'], 50), '物件エリア': str_(c['所在地(市町)'], 50), '相談の種類': '営業返信からの案件相談', '相談内容': trades || excerpt.slice(0, 100), '補足説明': excerpt.slice(0, 500), '希望時期': tm ? tm[0] : '', '流入元': 'outreach', '対応状況': '案件受付', '営業段階': '案件相談', '法人ID': String(c['法人ID']), 'メモ': '返信ID ' + replyId + '／施工パートナー確認待ち（営業手順を飛ばした高速ルート）' });
   return id;
@@ -2377,24 +2399,29 @@ function outreachMetrics_(o, now) {
   });
   return out;
 }
-function showOutreachMetrics() { return showResult_('営業の指標（直近30日）', outreachMetrics_()); }
+function showOutreachMetrics() { guardAdmin_(); return showResult_('営業の指標（直近30日）', outreachMetrics_()); }
 
 // ---------- 運営者が使う操作（メニュー） ----------
 /** 時間トリガーから呼ぶ入口（ダイアログなし）。送信はしない */
-function syncOutreachThreads() { return syncOutreachThreads_(new Date()); }
-function runSyncOutreach() { return showResult_('スレッドの同期（読み取りのみ・何も送りません）', syncOutreachThreads_(new Date())); }
+function syncOutreachThreads() { guardAdmin_(); return syncOutreachThreads_(new Date()); }
+/** 時間トリガー専用（末尾が _ のため画面・メニューからは呼べない。トリガーは本人の権限で動く） */
+function syncOutreachThreadsTrigger_() { return syncOutreachThreads_(new Date()); }
+function runSyncOutreach() { guardAdmin_(); return showResult_('スレッドの同期（読み取りのみ・何も送りません）', syncOutreachThreads_(new Date())); }
 /** 任意（既定はオフ）：1時間ごとに syncOutreachThreads を実行する時間トリガー。何度実行しても1つだけ */
 function installOutreachSyncTrigger() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'syncOutreachThreads') ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger('syncOutreachThreads').timeBased().everyHours(1).create();
+  guardAdmin_();
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'syncOutreachThreadsTrigger_') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('syncOutreachThreadsTrigger_').timeBased().everyHours(1).create();
   return showResult_('時間トリガー', { ok: true, message: '1時間ごとにスレッドを同期します（読み取りのみ。メールは送りません）' });
 }
 function removeOutreachSyncTrigger() {
+  guardAdmin_();
   var n = 0;
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'syncOutreachThreads') { ScriptApp.deleteTrigger(t); n++; } });
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'syncOutreachThreadsTrigger_') { ScriptApp.deleteTrigger(t); n++; } });
   return showResult_('時間トリガー', { ok: true, removed: n });
 }
 function runHandoffCard() {
+  guardAdmin_();
   var ui = SpreadsheetApp.getUi();
   var a = ui.prompt('引き継ぎカード', '返信ID（例：R-00001）または法人ID（例：C-0001）', ui.ButtonSet.OK_CANCEL);
   if (a.getSelectedButton() !== ui.Button.OK) return null;
@@ -2409,6 +2436,7 @@ function runHandoffCard() {
   return text;
 }
 function runReplyDraft() {
+  guardAdmin_();
   var ui = SpreadsheetApp.getUi();
   var a = ui.prompt('返信の下書きを作る（送りません）', '返信ID（例：R-00001）', ui.ButtonSet.OK_CANCEL);
   if (a.getSelectedButton() !== ui.Button.OK) return null;
@@ -2417,6 +2445,7 @@ function runReplyDraft() {
   return showResult_('返信の下書き', createReplyDraft_(a.getResponseText().trim(), b.getResponseText(), new Date()));
 }
 function runMarkReplyHandled() {
+  guardAdmin_();
   var ui = SpreadsheetApp.getUi();
   var a = ui.prompt('返信を対応済みにする', '返信ID', ui.ButtonSet.OK_CANCEL);
   if (a.getSelectedButton() !== ui.Button.OK) return null;
@@ -2431,22 +2460,24 @@ function logTimeDialog_(kind) {
   var b = ui.prompt('メモ（任意）', '何をしたか', ui.ButtonSet.OK_CANCEL);
   return showResult_('作業時間', logWorkTime_(kind, a.getResponseText().trim(), b.getSelectedButton() === ui.Button.OK ? b.getResponseText() : '', new Date()));
 }
-function logPrepTime() { return logTimeDialog_('準備・管理'); }
-function logCallTime() { return logTimeDialog_('電話'); }
-function logMeetingTime() { return logTimeDialog_('商談・訪問'); }
+function logPrepTime() { guardAdmin_(); return logTimeDialog_('準備・管理'); }
+function logCallTime() { guardAdmin_(); return logTimeDialog_('電話'); }
+function logMeetingTime() { guardAdmin_(); return logTimeDialog_('商談・訪問'); }
 function showMeetingReportTemplate() {
+  guardAdmin_();
   var ui = SpreadsheetApp.getUi();
   ui.alert('商談報告のテンプレート（施工パートナーに LINE で渡す）', meetingReportTemplate_(), ui.ButtonSet.OK);
   return meetingReportTemplate_();
 }
 function showMeetingReportImport() {
+  guardAdmin_();
   var html = HtmlService.createHtmlOutput(
     '<p style="font:14px sans-serif">法人ID（例：C-0001）と、施工パートナーが LINE で書いた商談報告を貼り付けてください。</p>' +
     '<input id="c" placeholder="C-0001" style="width:100%"><textarea id="t" style="width:100%;height:230px"></textarea><p><button onclick="google.script.run.withSuccessHandler(function(r){document.getElementById(\'o\').textContent=JSON.stringify(r)}).meetingReportFromDialog(document.getElementById(\'c\').value,document.getElementById(\'t\').value)">取り込む</button></p><pre id="o"></pre>'
   ).setWidth(560).setHeight(480);
   SpreadsheetApp.getUi().showModalDialog(html, '商談報告の取り込み');
 }
-function meetingReportFromDialog(companyId, text) { return importMeetingReport_(text, String(companyId || '').trim(), { now: new Date() }); }
+function meetingReportFromDialog(companyId, text) { guardAdmin_(); return importMeetingReport_(text, String(companyId || '').trim(), { now: new Date() }); }
 
 /** スプレッドシートを開いたときに「運営メニュー」を出す（エディタの「実行」メニューは名前が _ で終わる関数と引数つきの関数を出せないため、運営者が使う操作は下の run…／show… を使う） */
 // ---------- リード候補の取込・TODAY_ACTIONS ----------
@@ -2594,6 +2625,7 @@ function setCellByName_(sheet, headers, rowNum, header, value) {
 
 /** メニュー「リード候補の取込」：貼り付けたCSVを取り込む（テストデータは取り込まない） */
 function showLeadImport() {
+  guardAdmin_();
   var html = HtmlService.createHtmlOutput(
     '<p style="font:14px sans-serif">lead-engine の export CSV（リード候補）を貼り付けてください。テストデータは取り込まれません。</p>' +
     '<textarea id="t" style="width:100%;height:230px"></textarea><p><button onclick="google.script.run.withSuccessHandler(function(r){document.getElementById(\'o\').textContent=JSON.stringify(r)}).leadImportFromDialog(document.getElementById(\'t\').value)">取り込む</button></p><pre id="o"></pre>'
@@ -2601,7 +2633,7 @@ function showLeadImport() {
   SpreadsheetApp.getUi().showModalDialog(html, 'リード候補の取込');
 }
 /** ダイアログから呼ばれる：テストデータは常に拒否する */
-function leadImportFromDialog(csvText) { return importLeadsFromCsv_(csvText, { allowTest: false }, new Date()); }
+function leadImportFromDialog(csvText) { guardAdmin_(); return importLeadsFromCsv_(csvText, { allowTest: false }, new Date()); }
 
 /** doPost の lead_import／capability_export の認証：トークン認証（32文字以上・定数時間の比較）。未設定・短すぎるときは無効（機能の有無も知らせない） */
 function tokenEquals_(a, b) {
@@ -2692,6 +2724,7 @@ function handleCapabilityExport_(d, now) {
 
 /** 判断が入っていて判断日時が空の行に、判断日時（と、分かれば判断者）を記録する */
 function stampLeadDecisions() {
+  guardAdmin_();
   return withLock_(function () {
     var t = mustTable_('リード候補'), hs = headersOf_(t.sheet), now = nowStr_(new Date());
     var who = '';
@@ -2708,7 +2741,7 @@ function stampLeadDecisions() {
     return { ok: true, stamped: stamped, noDecider: noWho };
   });
 }
-function runStampLeadDecisions() { return showResult_('判断日時の記録', stampLeadDecisions()); }
+function runStampLeadDecisions() { guardAdmin_(); return showResult_('判断日時の記録', stampLeadDecisions()); }
 
 // ---- TODAY_ACTIONS（1画面の「今日やること」。既存シートの行だけから作り、行を創作しない） ----
 // 1法人1状態：状態の進み具合は「案件(3) > 返信(2) > 営業(1) > リード(0)」。
@@ -2930,7 +2963,10 @@ function todayModel_(now) {
 }
 
 /** TODAY_ACTIONS を作り直す（人が見るだけのシート。何も送らない） */
-function buildTodayActions() {
+function buildTodayActions() { guardAdmin_(); return buildTodayActionsCore_(); }
+/** 時間トリガー専用（毎朝6時台） */
+function buildTodayActionsTrigger_() { return buildTodayActionsCore_(); }
+function buildTodayActionsCore_() {
   return withLock_(function () {
     var ss = SpreadsheetApp.openById(prop_('SHEET_ID'));
     var now = new Date(), today = dayStr_(now);
@@ -2955,11 +2991,12 @@ function buildTodayActions() {
     return { ok: true, rows: values.length, counts: counts };
   });
 }
-function runBuildTodayActions() { return showResult_('TODAY_ACTIONS を作り直しました', buildTodayActions()); }
+function runBuildTodayActions() { guardAdmin_(); return showResult_('TODAY_ACTIONS を作り直しました', buildTodayActions()); }
 /** 任意：毎朝6時台に TODAY_ACTIONS を自動で作り直す時間トリガーを作る（何度実行しても1つだけ） */
 function installTodayTrigger() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'buildTodayActions') ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger('buildTodayActions').timeBased().everyDays(1).atHour(6).inTimezone(TZ).create();
+  guardAdmin_();
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'buildTodayActionsTrigger_') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('buildTodayActionsTrigger_').timeBased().everyDays(1).atHour(6).inTimezone(TZ).create();
   return showResult_('時間トリガー', { ok: true, message: '毎朝6時台に TODAY_ACTIONS を作り直します' });
 }
 
@@ -3253,6 +3290,17 @@ function blockers_() {
 // ボタンは ID を渡して下の sb… を呼ぶ。すべて検証つきの関数（setLeadDecision_／createOutreachDraft_ など）を通り、判断履歴に残る。何も送らない
 // =====================================================================
 var PHONE_RESULTS = ['担当者と話せた', '不在・折返し', '営業お断り', '担当者不明', 'その他'];
+// 管理画面の電話結果（選択式）。結果ごとに、営業段階・次の行動・次回行動日（営業日 days／暦日 calDays 後）が決まる。営業お断りは再連絡禁止などの連鎖（sbPhone）
+var PHONE_RESULTS_EXT_ = {
+  '不在': { next: '折り返しの電話をする', days: 1, stage: '接触済み' },
+  '担当者不在・折返し待ち': { next: '先方からの折り返しを待つ（来なければ再度電話する）', days: 3, stage: '接触済み' },
+  '資料送付OK': { next: '資料を送る（先方の了承あり）', days: 1, stage: '返信あり' },
+  '商談OK': { next: '商談の日程を決める', days: 2, stage: '商談' },
+  '不要（今は）': { next: '時期をおいて再度ご案内する', calDays: 90, stage: '接触済み', resale: true },
+  '営業お断り': { next: '', days: 0 },
+  '番号違い': { next: '公式サイトで電話番号を確認し直す（確認できるまで電話しない）', days: 3, stage: '接触済み', phoneBlock: true }
+};
+var PHONE_RESULT_CHOICES = ['不在', '担当者不在・折返し待ち', '資料送付OK', '商談OK', '不要（今は）', '営業お断り', '番号違い'];
 /** いま操作している人：Session のメール、無ければスクリプト プロパティ OUTREACH_APPROVER_NAME。分からなければ '（不明）' */
 function currentUser_() { return actor_(prop_('OUTREACH_APPROVER_NAME', '')); }
 function sbIsCompany_(id) { return COMPANY_ID_RE.test(str_(id, 20)); }
@@ -3317,6 +3365,7 @@ function replyCard_(rv, co, now) {
 }
 /** サイドバーのデータ（7つの節）。読むだけ */
 function sidebarData() {
+  guardAdmin_();
   var now = new Date(), model = todayModel_(now), by = {};
   model.sections.forEach(function (s) { by[s.name] = s; });
   var leadsT = readTable_('リード候補'), leadById = {}, acts = (readTable_('営業活動') || { rows: [] }).rows;
@@ -3352,10 +3401,12 @@ function sidebarData() {
 }
 /** 承認：判断を「承認」にする（送らない・下書きも作らない）。法人カードは「下書き作成」が承認を兼ねる */
 function sbApprove(id) {
+  guardAdmin_();
   if (sbIsCompany_(id)) return fail_('use_draft', '法人の候補は「下書き作成」を押すと、あなたの承認として下書きを作ります');
   return setLeadDecision_(id, '承認', currentUser_(), '営業画面から承認', new Date());
 }
 function sbHold(id) {
+  guardAdmin_();
   if (sbIsCompany_(id)) {
     var r = updateCompany_(id, { '次回行動': '初回連絡の再検討', '次回行動日': dayStr_(new Date(Date.now() + 14 * 86400000)) }, new Date(), { who: currentUser_(), reason: '営業画面から保留（14日後に再検討）' });
     return r.ok ? { ok: true, decision: '保留' } : r;
@@ -3363,6 +3414,7 @@ function sbHold(id) {
   return setLeadDecision_(id, '保留', currentUser_(), '営業画面から保留', new Date());
 }
 function sbExclude(id, reason) {
+  guardAdmin_();
   var why = str_(reason, 200).trim() || '営業画面から除外';
   if (sbIsCompany_(id)) {
     var now = new Date(), r = updateCompany_(id, { '除外': 'YES', '次回行動': '', '次回行動日': '' }, now, { who: currentUser_(), reason: why });
@@ -3375,6 +3427,7 @@ function sbExclude(id, reason) {
 }
 /** 施工側確認：判断を「施工側確認」にして、施工パートナーへの確認依頼の文面を返す（必要な項目だけ） */
 function sbPartnerCheck(id) {
+  guardAdmin_();
   var q = buildPartnerQuestion_(id, {});
   if (!q.ok) return q;
   if (!sbIsCompany_(id)) { var r = setLeadDecision_(id, '施工側確認', currentUser_(), '営業画面から施工側確認', new Date()); if (!r.ok) return r; }
@@ -3382,6 +3435,7 @@ function sbPartnerCheck(id) {
 }
 /** 文面修正（保存）：リードの営業文面／法人の提案文面を保存する。禁止語などの点検結果（problems）を返す（保存は止めない。下書き作成の時に止まる） */
 function sbSaveText(id, text) {
+  guardAdmin_();
   text = str_(text, 20000);
   if (!text.trim()) return fail_('body', '文面が空です');
   var problems = outreachTextProblems_('', fillLp_(text, '/x/', 'email', 'C-0000'), { optOut: false }).filter(function (p) { return p.indexOf('運営者情報') < 0 && p.indexOf('プレースホルダ') < 0; });
@@ -3415,6 +3469,7 @@ function composeOutreachBody_(body) {
  * 文面（編集した textarea の内容）が渡されたらそれを使い、無ければ保存済みの文面
  */
 function sbDraft(id, text) {
+  guardAdmin_();
   var now = new Date(), who = currentUser_();
   if (!isHumanName_(who) || who === '（不明）') return fail_('no_approver', '操作している人を特定できません。スクリプト プロパティ OUTREACH_APPROVER_NAME を設定してください');
   var cid, channel, base = { approver: who };
@@ -3446,10 +3501,14 @@ function sbDraft(id, text) {
   return createOutreachDraft_(cid, base, now);
 }
 /** 電話した（結果入力）：営業活動に記録し、法人の次回行動を入れる。営業お断りは、再連絡禁止・失注・リードの除外まで反映する。リードは「保留」にして上位から外す */
-function sbPhone(id, result, memo) {
+function sbPhone(id, result, memo, nextDate) {
+  guardAdmin_();
   var now = new Date(), who = currentUser_();
   result = str_(result, 30).trim();
-  if (PHONE_RESULTS.indexOf(result) < 0) return fail_('invalid', '結果の値が不正です');
+  var ext = PHONE_RESULTS_EXT_[result];
+  if (PHONE_RESULTS.indexOf(result) < 0 && !ext) return fail_('invalid', '結果の値が不正です');
+  nextDate = str_(nextDate, 20).trim();
+  if (nextDate && !/^\d{4}\/\d{2}\/\d{2}$/.test(nextDate)) return fail_('invalid', '次回行動日は yyyy/MM/dd で指定してください');
   if (!isHumanName_(who) || who === '（不明）') return fail_('no_approver', '操作している人を特定できません');
   var cid, leadId = '', lead = null;
   if (sbIsCompany_(id)) cid = id;
@@ -3471,19 +3530,22 @@ function sbPhone(id, result, memo) {
   if (!cf) return fail_('not_found', '法人が見つかりません');
   if (isBlockedCo_(cf.row.o) || blockedTwin_(cf.row.o)) return fail_('excluded', '除外・再連絡禁止の法人です。電話の記録は作りません（拒否・除外した会社に、新しい法人を作ることも、連絡することもしません）');
   if (truthy_(cf.row.o['電話不可'])) return fail_('phone_blocked', '返信で電話は不要との連絡がありました。電話の記録は作りません（メールは人の判断）');
-  var nextBy = { '担当者と話せた': ['資料送付の可否を確認して連絡する', 3], '不在・折返し': ['折り返しの電話をする', 1], '担当者不明': ['担当者を確認して再度電話する', 3], 'その他': ['', 0], '営業お断り': ['', 0] }[result];
+  var nextBy = ext ? [ext.next, ext.days || 0] : { '担当者と話せた': ['資料送付の可否を確認して連絡する', 3], '不在・折返し': ['折り返しの電話をする', 1], '担当者不明': ['担当者を確認して再度電話する', 3], 'その他': ['', 0], '営業お断り': ['', 0] }[result];
+  var due = result === '営業お断り' ? '' : (nextDate || (ext && ext.calDays ? dayStr_(new Date(now.getTime() + ext.calDays * 86400000)) : nextBy[1] ? addBizDayStr_(now, nextBy[1]) : ''));
   var note = str_(memo, 200).trim();
-  var rec = recordActivityAndUpdateCompany_({ '法人ID': cid, '担当者': who, '手段': '電話', '内容要約': '電話：' + result + (note ? '／' + note : ''), '結果': result, '承認者': who, '次回行動': nextBy[0], '次回行動日': nextBy[1] ? addBizDayStr_(now, nextBy[1]) : '' }, now);
+  var rec = recordActivityAndUpdateCompany_({ '法人ID': cid, '担当者': who, '手段': '電話', '内容要約': '電話：' + result + (note ? '／' + note : ''), '結果': result, '承認者': who, '次回行動': nextBy[0], '次回行動日': due }, now);
   if (!rec.ok) return rec;
   if (result === '営業お断り') {
     withLock_(function () {
       updateCompanyLocked_(cid, { '再連絡禁止': true, '営業段階': '失注', '失注理由': '電話で営業お断り', '次回行動': '', '次回行動日': '', '再営業予定日': '' }, now, { who: who, reason: '電話で営業お断り' });
       blockCompany_(cid, '営業連絡拒否（自動）', now);
     });
-  } else if (leadId) {
-    setLeadDecision_(leadId, '保留', who, '電話済み（' + result + '）', now);
+  } else {
+    if (ext && ext.stage) withLock_(function () { advanceCompany_(cid, ext.stage, ext.resale ? { '再営業予定日': due } : {}, now); });     // 段階は上げるだけ（下げない）
+    if (ext && ext.phoneBlock) updateCompany_(cid, { '電話不可': true }, now, { who: who, reason: '電話：番号違い（確認できるまで電話しない）' });
+    if (leadId) setLeadDecision_(leadId, '保留', who, '電話済み（' + result + '）', now);
   }
-  return { ok: true, activityId: rec.id, companyId: cid, result: result };
+  return { ok: true, activityId: rec.id, companyId: cid, result: result, nextAction: nextBy[0], nextDate: due };
 }
 
 // ---------- 営業画面：返信カード・施工パートナーへの確認のボタン（ID を渡して下の関数を呼ぶだけ。何も送らない） ----------
@@ -3496,6 +3558,7 @@ function sbReply_(id) {
 }
 /** 返信の下書き文を見せる（Gmail の下書きはまだ作らない）。作れない返信（拒否・自動返信・判断不能・別ドメイン・作成済み・除外の法人）は理由を返す */
 function sbReplyPreview(replyId) {
+  guardAdmin_();
   var f = sbReply_(replyId);
   if (!f) return fail_('not_found', '返信が見つかりません');
   var r = f.row.o, cat = String(r['分類']);
@@ -3511,6 +3574,7 @@ function sbReplyPreview(replyId) {
 }
 /** 返信の Gmail 下書きを作る（送らない）。text が渡されたら、先に返信下書き文として保存する（手直しの反映）。承認者は操作している人 */
 function sbReplyDraft(replyId, text) {
+  guardAdmin_();
   var who = sbWho_();
   if (!who) return fail_('no_approver', '操作している人を特定できません。スクリプト プロパティ OUTREACH_APPROVER_NAME を設定してください');
   var pv = sbReplyPreview(replyId);
@@ -3525,6 +3589,7 @@ function sbReplyDraft(replyId, text) {
 }
 /** 日程候補を見せる（予定は作らない）。返信に保存された候補。無ければ、いまのカレンダーの空きから出す（保存しない） */
 function sbReplySlots(replyId) {
+  guardAdmin_();
   var f = sbReply_(replyId);
   if (!f) return fail_('not_found', '返信が見つかりません');
   var saved = String(f.row.o['日程候補'] || '').trim();
@@ -3534,6 +3599,7 @@ function sbReplySlots(replyId) {
 }
 /** 施工パートナーへの引き継ぎカードの文面（読むだけ。同意が取れるまで連絡先は載せない） */
 function sbHandoff(replyId) {
+  guardAdmin_();
   var id = str_(replyId, 20).trim();
   if (!REPLY_ID_RE.test(id)) return fail_('invalid', '返信のIDではありません');
   var c = buildHandoffCard_(id);
@@ -3541,17 +3607,20 @@ function sbHandoff(replyId) {
 }
 /** カードを施工パートナーへ渡した（LINE に貼った）ことを記録する */
 function sbHandoffSent(replyId) {
+  guardAdmin_();
   var who = sbWho_();
   if (!who) return fail_('no_approver', '操作している人を特定できません');
   return markHandoffSent_(str_(replyId, 20).trim(), who, new Date());
 }
 function sbReplyDone(replyId) {
+  guardAdmin_();
   var who = sbWho_();
   if (!who) return fail_('no_approver', '操作している人を特定できません');
   return markReplyHandled_(str_(replyId, 20).trim(), who);
 }
 /** 施工パートナーへの確認依頼文（読むだけ）。id は 返信ID（R-…）・案件番号・法人ID・リードのID */
 function sbPartnerText(id) {
+  guardAdmin_();
   id = str_(id, 60).trim();
   if (REPLY_ID_RE.test(id)) { var h = sbHandoff(id); return h.ok ? { ok: true, text: h.line + '\n\n----\n' + h.text, line: h.line } : h; }
   var q = buildPartnerQuestion_(id, {});
@@ -3576,6 +3645,7 @@ function upsertCapability_(kind, item, patch, who, now) {
  *  - リード：リードの工種を施工能力の台帳に書く（対応可→確認済み／対応不可→対応不可／条件付き→確認済み＋条件）。「施工側確認」の判断は外す（人が判断し直す）
  */
 function sbPartnerAnswer(id, result, memo) {
+  guardAdmin_();
   var now = new Date(), who = sbWho_();
   id = str_(id, 60).trim(); result = str_(result, 20).trim(); memo = str_(memo, 300).trim();
   if (PARTNER_ANSWERS.indexOf(result) < 0) return fail_('invalid', '回答の値が不正です（' + PARTNER_ANSWERS.join('／') + '）');
@@ -3669,6 +3739,7 @@ var SIDEBAR_HTML_ = [
   '</script></body></html>'
 ].join('\n');
 function showOperatorSidebar() {
+  guardAdmin_();
   var html = HtmlService.createHtmlOutput(SIDEBAR_HTML_).setTitle('営業画面');
   SpreadsheetApp.getUi().showSidebar(html);
   return { ok: true };
@@ -3707,16 +3778,18 @@ function showResult_(title, obj) {
 function confirmRun_(title, message) {
   try { var ui = SpreadsheetApp.getUi(); return ui.alert(title, message, ui.ButtonSet.YES_NO) === ui.Button.YES; } catch (e) { return false; }
 }
-function runSetupSales() { return showResult_('setupSales', setupSales()); }
-function runPurgeTestCasesDryRun() { return showResult_('テスト案件の確認（削除しません）', purgeTestCases_(true)); }
+function runSetupSales() { guardAdmin_(); return showResult_('setupSales', setupSales()); }
+function runPurgeTestCasesDryRun() { guardAdmin_(); return showResult_('テスト案件の確認（削除しません）', purgeTestCases_(true)); }
 function runPurgeTestCasesExecute() {
+  guardAdmin_();
   var dry = purgeTestCases_(true);
   if (!dry.count) return showResult_('テスト案件', { ok: true, count: 0, message: '削除する対象はありません', skipped: dry.skipped });
   if (!confirmRun_('テスト案件を削除しますか？', '次の ' + dry.count + ' 件の行を削除し、写真フォルダをゴミ箱へ移します。\n' + dry.cases.join('\n'))) return showResult_('テスト案件', { ok: false, error: '中止しました（何も削除していません）' });
   return showResult_('テスト案件を削除しました', purgeTestCases_(false));
 }
-function runPurgeOldPhotosDryRun() { return showResult_('古い写真の確認（削除しません）', purgeOldPhotos_(undefined, true)); }
+function runPurgeOldPhotosDryRun() { guardAdmin_(); return showResult_('古い写真の確認（削除しません）', purgeOldPhotos_(undefined, true)); }
 function runPurgeOldPhotosExecute() {
+  guardAdmin_();
   var dry = purgeOldPhotos_(undefined, true);
   if (!dry.ok) return showResult_('古い写真', dry);
   if (!dry.count) return showResult_('古い写真', { ok: true, count: 0, message: '対象はありません', skipped: dry.skipped });
@@ -3724,8 +3797,8 @@ function runPurgeOldPhotosExecute() {
   return showResult_('写真フォルダをゴミ箱へ移しました', purgeOldPhotos_(undefined, false));
 }
 
-function showCaseCard() { return showCaseCardDialog_(false); }
-function showCaseCardAccepted() { return showCaseCardDialog_(true); }
+function showCaseCard() { guardAdmin_(); return showCaseCardDialog_(false); }
+function showCaseCardAccepted() { guardAdmin_(); return showCaseCardDialog_(true); }
 function showCaseCardDialog_(accepted) {
   var ui = SpreadsheetApp.getUi();
   var a = ui.prompt('案件カード作成', '案件番号（例：MAT-20261005-001）', ui.ButtonSet.OK_CANCEL);
@@ -3738,6 +3811,7 @@ function showCaseCardDialog_(accepted) {
   return text;
 }
 
+// @intake-entry-begin（管理プロジェクトのビルドではこの区間を除く。doGet は AdminApp.gs が持つ）
 function doPost(e) {
   try {
     var d = JSON.parse((e && e.postData && e.postData.contents) || '{}');
@@ -3745,6 +3819,11 @@ function doPost(e) {
     var now = new Date();
     if (d.action === 'lead_import') return json_(handleLeadImport_(d, now));
     if (d.action === 'capability_export') return json_(handleCapabilityExport_(d, now));
+    if (d.action === 'queue_export') return json_(handleQueueExport_(d, now));
+    if (d.action === 'queue_import') return json_(handleQueueImport_(d, now));
+    if (d.action === 'queue_status') return json_(handleQueueStatus_(d, now));
+    if (d.action === 'queue_heartbeat') return json_(handleQueueHeartbeat_(d, now));
+    if (d.action === 'queue_partial') return json_(handleQueuePartial_(d, now));
     if (d.formType === 'case') return json_(handleCase_(d, now));
     if (d.formType === 'partner') return json_(handlePartner_(d, now));
     return json_({ ok: false, error: 'unknown_form' });
@@ -3756,3 +3835,4 @@ function doPost(e) {
 
 /** ブラウザで URL を開いたときの動作確認用 */
 function doGet() { return json_({ ok: true, service: '愛媛修繕デスク・売却前おまかせデスク 案件受付' }); }
+// @intake-entry-end
