@@ -252,12 +252,13 @@ t('reconcile_: match, shortfall, overpayment, invalid', () => {
   assert.deepEqual(J(env.reconcile_(110000, 111000)), { ok: true, diff: 1000, status: '差異あり' });
   assert.equal(env.reconcile_(110000, '').ok, false);
 });
-t('duplicate detection: 法人番号, then URL host, then normalised name; addCompany_ returns the existing ID', () => {
+t('duplicate detection (strict identity): 法人番号, or exact normalised name (host+name); addCompany_ returns the existing ID', () => {
   const { env, rows } = fresh();
   const first = J(env.addCompany_({ 法人名: 'テスト不動産株式会社', 公式URL: 'https://www.example.com/about', 法人番号: '1234567890123' }));
   assert.deepEqual(first, { ok: true, id: 'C-0001', duplicate: false });
   assert.equal(env.findDuplicateCompany_('全然ちがう名前', 'https://other.example.net/', '1234-5678-90123'), 'C-0001');   // 法人番号
-  assert.equal(env.findDuplicateCompany_('別名', 'http://EXAMPLE.com/contact?x=1', ''), 'C-0001');                      // URLのホスト（www・大文字小文字の差を無視）
+  assert.equal(env.findDuplicateCompany_('別名', 'http://EXAMPLE.com/contact?x=1', ''), '');                              // N-01：URLのホストだけでは同じ会社としない（名前も一致が必要）
+  assert.equal(env.findDuplicateCompany_('テスト不動産', 'http://EXAMPLE.com/contact?x=1', ''), 'C-0001');                // URLのホスト＋同じ名前
   assert.equal(env.findDuplicateCompany_('（株）テスト不動産', '', ''), 'C-0001');                                       // 正規化した名前
   assert.equal(env.findDuplicateCompany_('ﾃｽﾄ 不動産　株式会社', '', ''), 'C-0001');                                      // 半角・空白
   assert.equal(env.findDuplicateCompany_('テスト不動産有限会社', '', ''), 'C-0001');
@@ -674,7 +675,8 @@ t('L-05 duplicate detection does not treat a shared host (facebook.com, instagra
   const { env, rows } = fresh();
   assert.equal(env.addCompany_({ 法人名: 'A社', 公式URL: 'https://www.facebook.com/company-a' }).id, 'C-0001');
   assert.deepEqual(J(env.addCompany_({ 法人名: 'B社', 公式URL: 'https://www.facebook.com/company-b' })), { ok: true, id: 'C-0002', duplicate: false });
-  assert.equal(env.addCompany_({ 法人名: 'C社別名', 公式URL: 'https://facebook.com/company-a?ref=x' }).duplicate, true);
+  assert.equal(env.addCompany_({ 法人名: 'A社', 公式URL: 'https://facebook.com/company-a?ref=x' }).duplicate, true);   // 同じ名前＋同じURL
+  assert.equal(env.addCompany_({ 法人名: 'C社別名', 公式URL: 'https://facebook.com/company-a?ref=x' }).duplicate, false);   // N-01：URLだけでは同じ会社としない
   for (const [i, u] of ['https://www.instagram.com/p1', 'https://x.com/p1', 'https://twitter.com/p1', 'https://line.me/R/ti/p1', 'https://ameblo.jp/p1', 'https://p1.jimdofree.com/', 'https://p1.wixsite.com/site', 'https://sites.google.com/view/p1'].entries()) {
     assert.equal(J(env.addCompany_({ 法人名: '共有ホスト社' + i, 公式URL: u })).duplicate, false, u);
     assert.equal(J(env.addCompany_({ 法人名: '共有ホスト別社' + i, 公式URL: u.replace(/p1/, 'p2') })).duplicate, false, u);
@@ -682,8 +684,8 @@ t('L-05 duplicate detection does not treat a shared host (facebook.com, instagra
   assert.equal(env.addCompany_({ 法人名: 'ホストだけ社', 公式URL: 'https://www.facebook.com/' }).duplicate, false);
   assert.equal(env.addCompany_({ 法人名: 'ホストだけ別社', 公式URL: 'https://www.facebook.com' }).duplicate, false);   // パスが無いURLは照合しない
   assert.equal(env.addCompany_({ 法人名: '自社サイト', 公式URL: 'https://own.example.org/a' }).duplicate, false);
-  assert.equal(env.addCompany_({ 法人名: '自社サイトの別名', 公式URL: 'https://own.example.org/b' }).duplicate, true);   // 通常のホストは従来どおりホストで照合
-  assert.equal(rows['法人'].length, 2 + 16 + 2 + 1);
+  assert.equal(env.addCompany_({ 法人名: '自社サイトの別名', 公式URL: 'https://own.example.org/b' }).duplicate, false);   // N-01：ホストだけでは同じ会社としない（同一判定は法人番号・名前の完全一致）
+  assert.equal(rows['法人'].length, 2 + 1 + 16 + 2 + 2);
 });
 t('L-08 services as a non-array object are rejected; arrays are capped at 30 items', () => {
   const { post, rows, col } = fresh();
@@ -1299,7 +1301,10 @@ t('createOutreachDraft_: every refusal condition leaves no draft and no activity
   assert.equal(E.draft(0, { body: goodBody('{法人名}様') }).error, 'body');                          // 未置換
   none();
   delete E.props.SENDER_BLOCK; const nb = E.draft(0); assert.equal(nb.ok, false); assert.equal(nb.error, '運営者情報が未設定'); none(); E.props.SENDER_BLOCK = SB;
-  assert.equal(E.draft(0, { body: goodBody('相談無料です') }).ok, true);                               // 「相談無料」だけは許可
+  const mu = E.draft(0, { body: goodBody('相談無料です') }); assert.equal(mu.error, 'body'); assert.ok(mu.problems.some((p) => p.includes('相談無料')));   // R-02：既定のLP（/repair/）では「相談無料」は不可
+  assert.equal(E.draft(0, { body: goodBody('相談無料です'), lpPath: '/repair/kanri/' }).error, 'body');
+  none();
+  assert.equal(E.draft(0, { body: goodBody('相談無料です'), lpPath: '/sale-support/' }).ok, true);      // /sale-support/ のときだけ許可
   assert.deepEqual(E.gm.forbidden, []);
 });
 t('createOutreachDraft_: dedupe window (OUTREACH_DEDUPE_DAYS, default 90) and daily cap (OUTREACH_DAILY_CAP, default 5)', () => {
@@ -1343,7 +1348,7 @@ t('classifyReply_: the 9 categories with Japanese fixtures, in priority order (r
   const { env } = fresh();
   for (const [cat, body] of Object.entries(FX)) assert.equal(env.classifyReply_('Re: ご案内', body, 'a@example.com').category, cat, cat);
   const c = (b, f) => J(env.classifyReply_('', b, f || 'a@example.com'));
-  assert.equal(c('資料をください。あと今後の連絡は不要です。').category, '営業連絡拒否');            // 拒否が常に優先
+  { const x = c('資料をください。あと今後の連絡は不要です。'); assert.equal(x.category, '判断不能'); assert.equal(x.optOut, true); assert.match(x.evidence, /拒否表現と依頼が混在/); }   // N-02：拒否は再連絡禁止（optOut）だが、依頼が混在するので人が確認
   const m = c('資料をください。費用はいくらですか？'); assert.equal(m.category, '資料希望'); assert.ok(m.secondary.includes('質問・条件確認'));
   assert.equal(c('手数料はかかりますか').category, '質問・条件確認'); assert.equal(c('手数料はかかりますか').technical, false); assert.equal(c(FX['質問・条件確認']).technical, true);
   assert.equal(c('', 'MAILER-DAEMON@example.com').category, '自動返信'); assert.equal(c('Delivery Status Notification: 宛先不明', 'mailer-daemon@example.com').bounce, true);
@@ -1979,9 +1984,9 @@ t('M-02 opt-out phrases ALL trigger the full refusal cascade (再連絡禁止・
 
 t('M-03 companyKeys_ / sameCompanyName_: corporate forms, width, spaces, branch suffixes; different companies are not merged', () => {
   const { env } = fresh(); const same = (a, b) => env.sameCompanyName_(J(env.companyKeys_(a)), J(env.companyKeys_(b)));
-  for (const v of ['アクメ工務店 松山支店', 'ｱｸﾒ工務店', '(株)アクメ工務店', '株式会社アクメ工務店　本店', 'アクメ工務店営業所', 'アクメ工務店（松山）', '　アクメ　工務店　', 'ＡＣＭＥ'.length ? 'アクメ工務店 今治店' : '']) assert.equal(same('株式会社アクメ工務店', v), true, v);
-  for (const v of ['アクメ建設', 'アクメ工務店グループ', 'アク', 'ベータ建設']) assert.equal(same('株式会社アクメ工務店', v), false, v);
-  assert.equal(same('', ''), false); assert.equal(same('店', '店'), false);
+  for (const v of ['アクメ工務店 松山支店', 'ｱｸﾒ工務店', '(株)アクメ工務店', '株式会社アクメ工務店　本店', 'アクメ工務店営業所', 'アクメ工務店（松山）', '　アクメ　工務店　', ]) assert.equal(same('株式会社アクメ工務店', v), true, v);
+  for (const v of ['アクメ建設', 'アクメ工務店グループ', 'アク', 'ベータ建設', 'アクメ工務店 今治店']) assert.equal(same('株式会社アクメ工務店', v), false, v);
+  assert.equal(same('', ''), false);
 });
 t('M-03 a refused / excluded company stays blocked under variant names, URL host, mail domain and 法人番号 — in lead import, TODAY_ACTIONS, sidebar, sbApprove, sbPhone', () => {
   const E = ob(2); const { env, props } = E; props.OUTREACH_APPROVER_NAME = APPROVER;
@@ -2199,6 +2204,115 @@ t('F-11. 承認者は自由記入ではない：いま操作している人か O
   assert.equal(E.env.isHumanName_('オーナー'), false);
   assert.equal(E.env.isHumanName_('other@example.com'), false);
   delete E.env.Session.getActiveUser;
+});
+// ---- 再々監査（N-01 名前照合の二段階化／N-02 拒否の誤判定） ----
+const NAME_PAIRS = [['伊予建設', '伊予建設工業 松山支店'], ['松山工務店', '松山工務'], ['松山市', '松山市上下水道部 事務所'], ['愛媛ホーム', '愛媛ホームサービス店'], ['ABC', 'ABC商事 支店'], ['四国住宅', '四国住宅販売 松山営業所']];
+t('N-01 identityMatch_ (strict) and blockMatch_ (broad): the 6 audit pairs and 伊予建設 vs 伊予建設工業 松山支店 are different companies for both; a true branch of the same name is blocked, not identical', () => {
+  const { env } = fresh();
+  const idm = (a, b) => env.identityMatch_({ name: a }, { name: b }), blk = (a, b) => env.blockMatch_({ name: a }, { name: b });
+  for (const [a, b] of NAME_PAIRS) { assert.equal(idm(a, b), false, 'identity ' + a + '|' + b); assert.equal(idm(b, a), false); assert.equal(blk(a, b), false, 'block ' + a + '|' + b); assert.equal(blk(b, a), false); }
+  // 決定：伊予建設の拒否は、「伊予建設工業 松山支店」には及ばない（先頭の語が違う＝部分文字列の一致は見ない）。別会社を巻き込んで止めるより、別会社として扱う
+  assert.equal(blk('伊予建設', '伊予建設工業 松山支店'), false);
+  // ブロックは、同じ語＋支店表記（全体の語の前方一致）なら広く効く。同一判定には使わない
+  for (const v of ['テスト社 松山支店', 'テスト社 本店', 'テスト社 今治営業所']) { assert.equal(blk('テスト社', v), true, v); assert.equal(idm('テスト社', v), false, v); }
+  // 同一判定：法人格・空白・全角半角だけをそろえた完全一致、法人番号、法人ID
+  assert.equal(idm('株式会社テスト社', '(株)テスト 社'), true); assert.equal(idm('ﾃｽﾄ社', 'テスト社'), true);
+  assert.equal(env.identityMatch_({ name: 'A', bangou: '1234567890123' }, { name: 'B', bangou: '1234-5678-90123' }), true);
+  assert.equal(env.identityMatch_({ id: 'C-0001', name: 'A' }, { id: 'C-0001', name: 'B' }), true);
+  assert.equal(env.identityMatch_({ id: 'C-0001', name: 'A' }, { id: 'C-0002', name: 'A' }), false);
+  assert.equal(env.identityMatch_({ name: 'A社', url: 'https://x.example.com/' }, { name: 'B社', url: 'https://x.example.com/' }), false);   // URLのホストだけでは同じとしない
+  assert.equal(env.identityMatch_({ name: 'A社', url: 'https://x.example.com/' }, { name: 'A社', url: 'https://x.example.com/c' }), true);     // ホスト＋同じ名前
+  // 単独の「店」「事務所」は支店表記ではない
+  assert.equal(env.companyKeys_('松山工務店').branch, false); assert.equal(env.companyKeys_('愛媛設計事務所').branch, false); assert.equal(env.companyKeys_('テスト社 松山支店').branch, true);
+});
+t('N-01 addCompany_: 伊予建設 and 伊予建設工業 松山支店 are registered as two companies; a refused company still blocks its own branch (テスト社 松山支店) but not the other company', () => {
+  const { env, rows } = fresh();
+  const a = J(env.addCompany_({ 法人名: '伊予建設', 公式URL: 'https://iyo-kensetsu.example.com/' })), b = J(env.addCompany_({ 法人名: '伊予建設工業 松山支店', 公式URL: 'https://iyo-kogyo.example.org/' }));
+  assert.deepEqual([a.duplicate, b.duplicate, a.id, b.id], [false, false, 'C-0001', 'C-0002']);
+  assert.equal(J(env.addCompany_({ 法人名: '(株)伊予建設' })).id, 'C-0001');
+  const t1 = J(env.addCompany_({ 法人名: 'テスト社' })).id; env.updateCompany_(t1, { 再連絡禁止: true });
+  const br = J(env.addCompany_({ 法人名: 'テスト社 松山支店' })); assert.deepEqual([br.duplicate, br.id], [true, t1]);       // 拒否した会社の支店は新しい行を作らない
+  env.updateCompany_('C-0001', { 再連絡禁止: true });
+  assert.equal(env.blockedTwin_(J(env.findCompanyById_('C-0002').row.o)), null);                                            // 伊予建設の拒否は、伊予建設工業 松山支店を止めない
+  assert.equal(rows['法人'].length, 4 - 1);
+});
+t('N-01 no draft is addressed to another company: lead → company uses identity only; ambiguous matches resolve to no company (要確認); createOutreachDraft_ uses the row\'s own 営業用メール', () => {
+  const F = makeEnv(); F.env.setupSales(); F.props.SENDER_BLOCK = '愛媛修繕デスク\n連絡先：desk@example.com'; F.props.OUTREACH_FROM_EMAIL = 'desk@example.com'; F.props.OUTREACH_APPROVERS = '架空 太郎'; F.props.OUTREACH_APPROVER_NAME = '架空 太郎'; F.props.PRODUCTION_LP_OK = 'true';
+  const co = (n, host, mail) => F.env.addCompany_({ 法人名: n, 公式URL: `https://${host}/`, 営業用メール: mail, 営業用メール取得元: `https://${host}/contact`, 提案チャネル: 'EMAIL_OK', 業種区分: '賃貸管理会社' });
+  assert.equal(co('伊予建設', 'iyo-kensetsu.example.com', 'info@iyo-kensetsu.example.com').id, 'C-0001');
+  const csv = (id, org, url) => `item_id,priority,gate_status,title,org,source_url,sales_channel,channel_evidence\n${id},S2,pass,協力業者募集,${org},${url},EMAIL_OK,お問い合わせ窓口\n`;
+  const BODY = '件名：ご案内\nご担当者様\n修繕の窓口のご案内です。\n今後のご連絡が不要でしたら、その旨をご返信ください。以後のご連絡を控えます。\n\n' + F.props.SENDER_BLOCK;
+  // 伊予建設工業 松山支店のリード：その名前の法人が無い → 伊予建設には結び付かない
+  F.env.importLeadsFromCsv_(csv('L-hhhhhhhhhhhh', '伊予建設工業 松山支店', 'https://iyo-kogyo.example.org/partner'), {}, new Date());
+  assert.equal(F.env.companyForLead_(J(leadRowOf({ env: F.env, rows: F.rows }, 'L-hhhhhhhhhhhh'))), null);
+  assert.equal(F.env.sbApprove('L-hhhhhhhhhhhh').ok, true);
+  const d1 = J(F.env.sbDraft('L-hhhhhhhhhhhh', BODY)); assert.equal(d1.ok, false); assert.equal(d1.error, 'no_company'); assert.equal(Object.keys(F.gm.drafts).length, 0);
+  // 伊予建設工業 松山支店を別の法人として登録すれば、その法人の営業用メールへだけ作られる
+  assert.equal(co('伊予建設工業 松山支店', 'iyo-kogyo.example.org', 'contact@iyo-kogyo.example.org').id, 'C-0002');
+  const d2 = J(F.env.sbDraft('L-hhhhhhhhhhhh', BODY)); assert.equal(d2.ok, true, JSON.stringify(d2));
+  const drafts = Object.values(F.gm.drafts); assert.equal(drafts.length, 1); assert.equal(drafts[0].msg.to, 'contact@iyo-kogyo.example.org');
+  // 同じ名前の法人が2件（法人番号が違う）→ 曖昧：法人を選ばず、下書きも作らない。サイドバーは「要確認」
+  F.env.addCompany_({ 法人名: 'ダブル建設', 法人番号: '1111111111111', 営業用メール: 'a@double-a.example.com', 営業用メール取得元: 'https://double-a.example.com/c', 提案チャネル: 'EMAIL_OK' });
+  F.env.addCompany_({ 法人名: 'ダブル建設', 法人番号: '2222222222222', 営業用メール: 'b@double-b.example.com', 営業用メール取得元: 'https://double-b.example.com/c', 提案チャネル: 'EMAIL_OK' });
+  F.env.importLeadsFromCsv_(csv('L-iiiiiiiiiiii', 'ダブル建設', 'https://double.example.net/x'), {}, new Date());
+  assert.equal(F.env.sbApprove('L-iiiiiiiiiiii').ok, true);
+  const d3 = J(F.env.sbDraft('L-iiiiiiiiiiii', BODY)); assert.equal(d3.ok, false); assert.equal(d3.error, 'ambiguous'); assert.equal(Object.values(F.gm.drafts).length, 1);
+  const card = J(F.env.sidebarData()).candidates.find((c) => c.id === 'L-iiiiiiiiiiii'); assert.ok(card); assert.equal(card.hasCompany, false); assert.equal(card.companyAmbiguous, true); assert.match(card.companyNote, /要確認/);
+  assert.equal(J(F.env.sbPhone('L-iiiiiiiiiiii', '担当者と話せた', '')).error, 'ambiguous');
+  // createOutreachDraft_：リードの会社と違う法人には作らない／宛先は法人の行の営業用メールだけ
+  const d4 = J(F.env.createOutreachDraft_('C-0001', { subject: 'ご案内', body: BODY.replace('件名：ご案内\n', ''), to: 'info@iyo-kensetsu.example.com', channel: 'EMAIL_OK', approver: '架空 太郎', leadId: 'L-hhhhhhhhhhhh', route: 'E' }, new Date(Date.now() + 200 * 86400000)));
+  assert.equal(d4.ok, false); assert.equal(d4.error, 'company_mismatch'); assert.equal(Object.values(F.gm.drafts).length, 1);
+  assert.equal(J(F.env.createOutreachDraft_('C-0002', { subject: 'ご案内', body: BODY.replace('件名：ご案内\n', ''), to: 'info@iyo-kensetsu.example.com', channel: 'EMAIL_OK', approver: '架空 太郎', route: 'E' }, new Date(Date.now() + 200 * 86400000))).error, 'address_mismatch');   // 別会社のメールは宛先にできない
+  assert.deepEqual(F.gm.forbidden, []);
+});
+const MIXED = '配信を停止してください。ただ、来月の外壁の見積をお願いしたいです。';
+t('N-02 audit examples: false refusals are not refusals (7 fixtures); phone-only refusals record a channel restriction', () => {
+  const { env } = fresh();
+  const cat = (b) => classify(env, b);
+  for (const b of ['入居者様から雨漏りの訴えがあり、松山市のアパートの屋根修繕をお願いしたいです。', '写真は削除してください。来月、外壁の見積をお願いしたいです。', '先日のメールは迷惑メールフォルダに入っていました。お話を伺いたいです。', '個人情報の削除依頼ではありませんが、資料が欲しいです']) {
+    const c = cat(b); assert.notEqual(c.category, '営業連絡拒否', b); assert.equal(c.optOut, false, b);
+  }
+  assert.equal(cat('先日のメールは迷惑メールフォルダに入っていました。お話を伺いたいです。').category, '商談希望');
+  assert.equal(cat('個人情報の削除依頼ではありませんが、資料が欲しいです').category, '資料希望');
+  for (const [b, key] of [['お電話は不要です。メールでご連絡ください。資料を送ってください。', 'phoneBlocked'], ['電話しないでメールでください。資料希望です。', 'phoneBlocked'], ['今後の訪問は不要ですが、資料はお送りください。', 'visitBlocked']]) {
+    const c = cat(b); assert.equal(c.optOut, false, b); assert.equal(c.category, '資料希望', b); assert.equal(c[key], true, b);
+  }
+  assert.equal(cat('お電話は不要です。').category, '判断不能'); assert.equal(cat('お電話は不要です。').phoneBlocked, true); assert.equal(cat('お電話は不要です。').optOut, false);
+});
+t('N-02 clear refusals still cascade (including ones near the narrowed rules); a refusal mixed with a request is 判断不能・新着 but still bans', () => {
+  const { env } = fresh();
+  for (const b of ['当社の情報を削除してください。', 'アドレスを削除してください。', 'メールアドレスを削除願います。', '迷惑行為として通報します。', 'これ以上続くなら警察に通報します。', 'メールも電話も不要です。', '営業のお電話は結構です。', '今後のご連絡は不要です。', '配信停止をお願いします。']) {
+    const c = classify(env, b); assert.equal(c.category, '営業連絡拒否', b); assert.equal(c.optOut, true, b);
+  }
+  const m = classify(env, MIXED); assert.equal(m.category, '判断不能'); assert.equal(m.optOut, true); assert.match(m.evidence, /拒否表現と依頼が混在（人が確認）/);
+});
+t('N-02 flow: a mixed reply sets 再連絡禁止 but stays 新着/判断不能 with the note, and shows in TODAY_ACTIONS and the sidebar; a phone-only refusal blocks phone calls without 再連絡禁止', () => {
+  const E = ob(2); E.props.OUTREACH_APPROVER_NAME = APPROVER;
+  E.flow(MIXED);
+  assert.equal(val(E, '返信', 0, '分類'), '判断不能'); assert.equal(val(E, '返信', 0, '状態'), '新着'); assert.match(val(E, '返信', 0, 'メモ'), /拒否表現と依頼が混在（人が確認）/);
+  assert.equal(E.co(0, '再連絡禁止'), true); assert.equal(E.co(0, '営業段階'), '失注');
+  assert.equal(E.draft(0, {}, new Date(Date.now() + 400 * 86400000)).error, 'do_not_contact');
+  assert.ok(J(E.env.sidebarData()).replies.some((r) => r.id === 'R-00001' && r.state === '新着'));
+  E.env.buildTodayActions(); assert.ok(gridText(E.grids['TODAY_ACTIONS']).includes('R-00001'));
+  // 電話のみ不要：再連絡禁止にはしない。電話の記録は断る
+  E.flow('お電話は不要です。メールでご連絡ください。資料を送ってください。', '担当 <info1@acme1.example.com>', 1);
+  assert.ok(!E.co(1, '再連絡禁止')); assert.equal(E.co(1, '電話不可'), true); assert.equal(val(E, '返信', 1, '分類'), '資料希望'); assert.match(val(E, '返信', 1, 'メモ'), /電話不可/);
+  assert.equal(J(E.env.sbPhone('C-0002', '担当者と話せた', '')).error, 'phone_blocked');
+  assert.equal(E.draft(1, { channel: 'PHONE_FIRST' }, new Date(Date.now() + 200 * 86400000)).error, 'phone_blocked');
+});
+t('N-03 a closed notice (same item_id, finding_status 募集終了) invalidates a prior approval', () => {
+  const E = ob(1); E.props.OUTREACH_APPROVER_NAME = APPROVER;
+  imp(E.env, [lead2({ item_id: 'L-0000000000s001' })]);
+  assert.equal(J(E.env.sbApprove('L-0000000000s001')).ok, true);
+  const r = imp(E.env, [lead2({ item_id: 'L-0000000000s001', finding_status: '募集終了', gate_status: 'fail', gate_reasons: '募集終了' })]);
+  const o = leadRowOf(E, 'L-0000000000s001'); assert.equal(J(E.env.sidebarData()).candidates.some((c) => c.id === 'L-0000000000s001' && c.decision === '承認'), false); assert.notEqual(o['判断'], '承認');
+  assert.equal(E.rows['リード候補'].length, 1);
+});
+t('blockers_: a failed capability_sync step says the previous ledger is in use', () => {
+  const E = fresh(); E.env.setupSales(); E.props.LEAD_IMPORT_TOKEN = LEAD_TOKEN;
+  const steps = { capability_sync: { status: 'error', detail: 'HTTP 500', count: 0 }, pipeline: { status: 'ok', detail: '', count: 1 } };
+  E.post({ action: 'lead_import', token: LEAD_TOKEN, csv: leadCsv([lead2({ item_id: 'L-0000000000m101' })], LEX), run: { run_id: 'N0000019', status: 'partial', started: 'a', finished: 'b', steps, failed_steps: ['capability_sync'] } });
+  const b = J(E.env.blockers_()).find((x) => x.key === 'capability_sync'); assert.ok(b); assert.match(b.label, /前回の台帳を使っています/);
 });
 console.log(`backend tests passed: ${passed}`);
 }

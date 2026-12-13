@@ -37,7 +37,7 @@ var STAGE_MAP = { '案件受付': '案件相談', '内容確認': '案件相談'
 // ---- 営業台帳（法人／営業活動／報酬台帳）。案件とは別シートで管理する ----
 var COMPANY_HEADERS = ['法人ID', '法人名', '法人名(正規化)', '業種区分', '所在地(市町)', '公式URL', '公開連絡先', '営業受付条件', '法人番号', '取得元URL', '取得日', '検証状態', '除外', 'スコア合計', 'スコア根拠', '優先度', '営業段階', '担当者', '最終接触日', '次回行動', '次回行動日', '再営業予定日', '失注理由', '担当変更履歴', 'メモ',
   // アウトバウンド営業（Gmail下書き）用。アドレスは公開情報から人が確認したものだけを入れ、推測しない
-  '営業用メール', '営業用メール取得元', '再連絡禁止', '最終下書き日', '提案チャネル', '提案文面', '提案電話台本', '営業ウェーブ'];
+  '営業用メール', '営業用メール取得元', '再連絡禁止', '最終下書き日', '提案チャネル', '提案文面', '提案電話台本', '営業ウェーブ', '電話不可'];
 var COMPANY_STAGES = ['未接触', '接触済み', '返信あり', '商談', '案件相談', '失注'];
 var ACTIVITY_HEADERS = ['活動ID', '日時', '法人ID', '担当者', '手段', '内容要約', '結果', '次回行動', '次回行動日', '承認者', '承認日時', '所要時間(分)', '経費(円)',
   'スレッドID', '下書きID', '参照タグ', '送信状態', '送信日時', '経路', 'メッセージID'];
@@ -594,12 +594,10 @@ function findDuplicateCompany_(name, url, houjinBangou) {
 }
 
 function findDuplicateIn_(rows, name, url, houjinBangou) {
-  var bg = normalizeBangou_(houjinBangou), host = urlKey_(url), nn = normalizeCompanyName_(name), i;
-  if (bg) for (i = 0; i < rows.length; i++) if (normalizeBangou_(rows[i].o['法人番号']) === bg) return String(rows[i].o['法人ID']);
-  if (host) for (i = 0; i < rows.length; i++) if (urlKey_(rows[i].o['公式URL']) === host) return String(rows[i].o['法人ID']);
-  if (nn) for (i = 0; i < rows.length; i++) if (normalizeCompanyName_(rows[i].o['法人名']) === nn) return String(rows[i].o['法人ID']);
-  var k = companyKeys_(name);                     // 支店表記・括弧書き・英字の法人格の違い（拒否済みの会社を別の行として作らない）
-  if (k.base) for (i = 0; i < rows.length; i++) if (sameCompanyName_(k, companyKeys_(rows[i].o['法人名']))) return String(rows[i].o['法人ID']);
+  // 同一判定は identityMatch_（厳密）だけ。広い照合（blockMatch_）は、拒否・除外した会社の行に当たるときだけ使う（別の書き方で新しい行を作らない）
+  var x = { name: name, url: url, bangou: houjinBangou }, i;
+  for (i = 0; i < rows.length; i++) if (identityMatch_(coIdent_(rows[i].o), x)) return String(rows[i].o['法人ID']);
+  for (i = 0; i < rows.length; i++) if (isBlockedCo_(rows[i].o) && blockMatch_(coIdent_(rows[i].o), x)) return String(rows[i].o['法人ID']);
   return '';
 }
 
@@ -615,46 +613,81 @@ function findCompanyById_(id) {
 // 拒否・除外した会社が、別の書き方（「テスト社 松山支店」「(株)テスト社」「ﾃｽﾄ社」）や別の入口（URL・メール・法人番号）で再び営業対象になってはいけない。
 // 名前は：NFKC・全角半角・空白・法人格・括弧書きをそろえ、支店・営業所・本店などの語を除いた「本体」で比べる（本体が前方一致し、長い方が支店表記のとき同じ会社）
 var CORP_FORMS_RE_ = /株式会社|有限会社|合同会社|合資会社|合名会社|一般社団法人|公益社団法人|一般財団法人|公益財団法人|社会福祉法人|医療法人|学校法人|特定非営利活動法人|npo法人|\(株\)|\(有\)|\(合\)|\(同\)|㈱|㈲|㈳|co\.?,?ltd\.?|inc\.|corp\./g;
-var BRANCH_RE_ = /(支店|営業所|出張所|支社|事業所|本店|本社|事務所|支所|営業部|店)$/;
+var BRANCH_RE_ = /(支店|営業所|出張所|支社|事業所|本店|本社|支所|営業部)$/;   // 単独の「店」「事務所」は含めない（工務店・〇〇店は社名の一部）
 var FREE_MAIL_ = ['gmail.com', 'yahoo.co.jp', 'yahoo.com', 'outlook.com', 'outlook.jp', 'hotmail.com', 'hotmail.co.jp', 'icloud.com', 'me.com', 'docomo.ne.jp', 'ezweb.ne.jp', 'au.com', 'softbank.ne.jp', 'i.softbank.jp', 'nifty.com', 'biglobe.ne.jp', 'live.jp', 'ybb.ne.jp', 'plala.or.jp', 'ocn.ne.jp'];
 function companyKeys_(name) {
   var s = str_(name, 300);
   try { s = s.normalize('NFKC'); } catch (e) { /* そのまま */ }
-  s = s.toLowerCase().replace(/[\s\u200b\u3000]+/g, '').replace(CORP_FORMS_RE_, '').replace(/\([^)]*\)/g, '').replace(/[・･.,\-]/g, '');
-  var base = s.replace(BRANCH_RE_, '');
-  return { full: s, base: base, branch: base !== s };
+  s = s.toLowerCase().replace(CORP_FORMS_RE_, '').replace(/\([^)]*\)/g, '');
+  var tokens = s.split(/[\s​　]+/).map(function (x) { return x.replace(/[・･.,\-]/g, ''); }).filter(Boolean);
+  var full = tokens.join('');
+  var base = full.replace(BRANCH_RE_, '');
+  return { full: full, base: base, branch: base !== full, tokens: tokens };
 }
-/** 2つの名前（companyKeys_ の結果）が同じ会社か。本体が同じ、または一方が支店表記で、もう一方の本体（3文字以上）で始まる */
-function sameCompanyName_(a, b) {
+/**
+ * ブロック用の名前照合（広い）。拒否・除外・再連絡禁止を「見逃さない」ためだけに使う。同一判定・宛先の決定には使わない（identityMatch_）。
+ * 同じとみなすのは：(1) 本体（支店・営業所・本店などの語を除いた名前）が同じ、(2) 一方の語（空白で区切った単位）が、もう一方の先頭の語と完全に同じで、長い方の残りが支店表記
+ * 例）「テスト社」と「テスト社 松山支店」は同じ。「伊予建設」と「伊予建設工業 松山支店」は別の会社（先頭の語が「伊予建設工業」で違う。部分文字列の一致は見ない）。
+ * 「松山工務店」と「松山工務」、「愛媛ホーム」と「愛媛ホームサービス店」も別（単独の「店」は支店表記ではない）
+ */
+function blockNameMatch_(a, b) {
   if (!a.base || !b.base) return false;
-  if (a.base === b.base) return true;
-  var x = a.base.length <= b.base.length ? a : b, y = x === a ? b : a;
-  return y.branch && x.base.length >= 3 && y.base.indexOf(x.base) === 0;
+  if (a.full === b.full || a.base === b.base) return true;
+  var x = a.tokens.length <= b.tokens.length ? a : b, y = x === a ? b : a;
+  if (x.tokens.length === y.tokens.length || !y.branch || x.full.length < 3) return false;
+  for (var i = 0; i < x.tokens.length; i++) if (x.tokens[i] !== y.tokens[i]) return false;
+  return true;
+}
+function sameCompanyName_(a, b) { return blockNameMatch_(a, b); }
+/** 同一判定用の名前：法人格と空白だけを除いた完全一致（語尾・前方一致は見ない） */
+function identityName_(name) {
+  var s = str_(name, 300);
+  try { s = s.normalize('NFKC'); } catch (e) { /* そのまま */ }
+  return s.toLowerCase().replace(CORP_FORMS_RE_, '').replace(/[\s​　]+/g, '');
+}
+/** 法人の行・リード・入力値を、照合用の { id, bangou, name, url, domain } にそろえる */
+function coIdent_(o) { return { id: str_(o['法人ID'], 20), bangou: o['法人番号'], name: o['法人名'], url: o['公式URL'] || o['取得元URL'], domain: domainOf_(emailOf_(o['営業用メール'])) }; }
+function leadIdent_(l) { return { id: str_(l['法人ID'], 20), bangou: l['法人番号'] || l.houjin_bangou, name: l.org, url: l.source_url, domain: '' }; }
+/**
+ * 同一判定（厳密）：dedupe（addCompany_）・リード→法人の解決・下書きの宛先に使う。次のどれかだけ：
+ * 法人ID／法人番号／正規化した名前の完全一致（法人格と空白だけを除く）／公式URLのホストと正規化した名前が同じ
+ */
+function identityMatch_(a, b) {
+  var ia = a.id && COMPANY_ID_RE.test(a.id) ? a.id : '', ib = b.id && COMPANY_ID_RE.test(b.id) ? b.id : '';
+  if (ia && ib) return ia === ib;
+  var ba = normalizeBangou_(a.bangou), bb = normalizeBangou_(b.bangou);
+  if (ba && bb) return ba === bb;
+  var na = identityName_(a.name), nb = identityName_(b.name);
+  if (!na || na !== nb) return false;
+  return true;        // 名前が完全一致（URLホストも同じなら、なおさら同じ）
+}
+/** ブロック用の照合（広い）：法人番号・公式URLのホスト・営業用メールのドメイン・広い名前。拒否・除外・再連絡禁止を見逃さないためだけに使う */
+function blockMatch_(a, b) {
+  var ba = normalizeBangou_(a.bangou), bb = normalizeBangou_(b.bangou);
+  if (ba && bb && ba === bb) return true;
+  var ka = urlKey_(a.url), kb = urlKey_(b.url);
+  if (ka && kb && ka === kb) return true;
+  var da = a.domain || '', db = b.domain || '';
+  if (da && FREE_MAIL_.indexOf(da) < 0 && hostMatchesDomain_(urlHost_(b.url), da)) return true;
+  if (db && FREE_MAIL_.indexOf(db) < 0 && hostMatchesDomain_(urlHost_(a.url), db)) return true;
+  return blockNameMatch_(companyKeys_(a.name), companyKeys_(b.name));
 }
 function isBlockedCo_(o) { return /^yes$/i.test(String(o['除外'] || '').trim()) || truthy_(o['再連絡禁止']); }
 function hostMatchesDomain_(host, dom) { return !!host && !!dom && (host === dom || host.slice(-(dom.length + 1)) === '.' + dom); }
-/** 法人（法人シートの行 o）とリード候補（lead）が同じ会社か：法人番号・公式URLのホスト・営業用メールのドメイン（フリーメール以外）・正規化した名前のどれか */
-function leadMatchesCompany_(co, lead) {
-  var bg = normalizeBangou_(lead['法人番号'] || lead.houjin_bangou || ''), cb = normalizeBangou_(co['法人番号']);
-  if (bg && cb && bg === cb) return true;
-  var lk = urlKey_(lead.source_url), ck = urlKey_(co['公式URL']);
-  if (lk && ck && lk === ck) return true;
-  var d = domainOf_(emailOf_(co['営業用メール']));
-  if (d && FREE_MAIL_.indexOf(d) < 0 && hostMatchesDomain_(urlHost_(lead.source_url), d)) return true;
-  return sameCompanyName_(companyKeys_(co['法人名']), companyKeys_(lead.org));
-}
-/** 法人どうしが同じ会社か（同じ会社の別の行・別の書き方） */
-function sameCompany_(a, b) {
-  var ba = normalizeBangou_(a['法人番号']), bb = normalizeBangou_(b['法人番号']);
-  if (ba && bb && ba === bb) return true;
-  var ka = urlKey_(a['公式URL']), kb = urlKey_(b['公式URL']);
-  if (ka && kb && ka === kb) return true;
-  return sameCompanyName_(companyKeys_(a['法人名']), companyKeys_(b['法人名']));
-}
-/** リードに当たる法人の行（法人シートの行）の配列 */
+/** ブロック用：法人（行 o）とリード候補が同じ会社かもしれないか（広い照合） */
+function leadMatchesCompany_(co, lead) { return blockMatch_(coIdent_(co), leadIdent_(lead)); }
+/** ブロック用：法人どうしが同じ会社かもしれないか（広い照合） */
+function sameCompany_(a, b) { return blockMatch_(coIdent_(a), coIdent_(b)); }
+/** ブロック用：リードに当たりうる法人の行（広い照合。拒否・除外・再連絡禁止の確認だけに使う） */
 function companiesOfLead_(lead, companyRows) {
   companyRows = companyRows || (readTable_('法人') || { rows: [] }).rows;
   return companyRows.filter(function (r) { return leadMatchesCompany_(r.o, lead); });
+}
+/** 同一判定用：リードと同じ法人の行（厳密。法人ID・法人番号・名前の完全一致のどれか） */
+function identityCompaniesOfLead_(lead, companyRows) {
+  companyRows = companyRows || (readTable_('法人') || { rows: [] }).rows;
+  var x = leadIdent_(lead);
+  return companyRows.filter(function (r) { return identityMatch_(coIdent_(r.o), x); });
 }
 /** その法人と同じ会社の、除外・再連絡禁止の行（自分以外の行を含む）。無ければ null */
 function blockedTwin_(co, companyRows) {
@@ -1309,7 +1342,7 @@ function approverAllowed_(n) {
 }
 function isHumanName_(n) { return !!n && !/^(ai|claude|gpt|bot|system|auto|chatgpt|gemini)\b/i.test(n) && !/^(システム|自動|ボット)/.test(n) && approverAllowed_(n); }
 
-// 営業メールの禁止語（本文・件名）。「相談無料」だけは許可
+// 営業メールの禁止語（本文・件名）。「相談無料」は /sale-support/ のLPのときだけ許可（outreachTextProblems_）
 var OUTREACH_BANNED = ['実績', '件数', '即日', '24時間', '翌日', '日以内', '保証', '最安', '無料', 'キーボックス', '立会い不要', '相見積', '顧問契約', '紹介料', '手数料', '成功報酬', '報酬率', '割引', '小修繕', '写真見積', '1件から', '全域対応可能', '繁忙期も対応', '繁忙期でも対応'];
 var OPT_OUT_RE = /配信停止|受信拒否|オプトアウト|(今後|以後)[^\n]{0,30}(ご連絡|配信|送信)[^\n]{0,20}(不要|控え|停止|お断り|希望され)|(不要|ご不要)[^\n]{0,30}(ご連絡|連絡)を?(控え|停止)|ご連絡を控え/;
 
@@ -1319,7 +1352,10 @@ function outreachTextProblems_(subject, body, opts) {
   var p = [];
   var sb = String(prop_('SENDER_BLOCK', '')).replace(/\r\n?/g, '\n').trim();
   if (!sb) p.push('運営者情報が未設定');
-  var all = nfkc_(str_(subject, 300) + '\n' + str_(body, 20000)).split('相談無料').join('');
+  var all = nfkc_(str_(subject, 300) + '\n' + str_(body, 20000));
+  // 「相談無料」は、LP が /sale-support/ のときだけ許可する（/repair/ のサイトには書かれていない）
+  if (/^\/sale-support\//.test(str_(opts.lpPath, 100).trim())) all = all.split('相談無料').join('');
+  else if (all.indexOf('相談無料') >= 0) p.push('禁止語：相談無料（/sale-support/ 以外のLPでは使えません）');
   OUTREACH_BANNED.forEach(function (w) { if (all.indexOf(w) >= 0) p.push('禁止語：' + w); });
   if (/\d\s*(?:%|％|パーセント)/.test(all)) p.push('禁止語：数値の％（率・割合は書かない）');
   if (/\{[^{}\n]{0,40}\}|【要[^】]*】|【署名】/.test(String(body))) p.push('未置換のプレースホルダが残っています');
@@ -1418,6 +1454,7 @@ function createOutreachDraft_(companyId, o, now) {
   if (/^yes$/i.test(String(c['除外'] || '').trim())) return fail_('excluded', '除外の法人には作りません');
   if (truthy_(c['再連絡禁止'])) return fail_('do_not_contact', '再連絡禁止の法人には作りません');
   var isForm = /^(FORM|FORM_OK|フォーム)$/i.test(channel), isPhone = /^(PHONE|PHONE_OK|PHONE_FIRST|電話)$/i.test(channel);
+  if (isPhone && truthy_(c['電話不可'])) return fail_('phone_blocked', '返信で電話は不要との連絡がありました。電話の営業連絡は記録しません');
   if (channel !== 'EMAIL_OK' && !isForm && !isPhone) return fail_('channel', 'チャネルが EMAIL_OK（メール可）ではありません');
   if (!approver || !isHumanName_(approver)) return fail_('no_approver', '承認者（人の名前）が必要です');
   if (blockedTwin_(c)) return fail_('do_not_contact', '同じ会社の別の行が除外・再連絡禁止です');
@@ -1428,6 +1465,10 @@ function createOutreachDraft_(companyId, o, now) {
   if (mm) return fail_('mailbox', '実行アカウント（' + mm.have + '）が OUTREACH_FROM_EMAIL（' + mm.want + '）と違います');
   var gp = outreachGateProblem_(c, str_(o.leadId, 60), now);
   if (gp) return gp;
+  if (str_(o.leadId, 60)) {                       // リードから作る下書きは、そのリードが、この法人と同一判定（厳密）で同じ会社のときだけ（別の会社の法人行へ宛てない）
+    var lf = findLead_(str_(o.leadId, 60));
+    if (!lf || !identityMatch_(coIdent_(c), leadIdent_(lf.row.o))) return fail_('company_mismatch', 'リードの会社が、この法人と同じ会社として確認できません（要確認）。下書きは作りません');
+  }
   var route = str_(o.route, 60).trim();
   // LP：未設定、またはデモのURLのまま（PRODUCTION_LP_OK が true でない）ときは作らない。「LP未接続」を記録し、本番の下書きには数えない
   var lpPath = str_(o.lpPath, 100).trim() || lpPathFor_(str_(o.segment, 40).trim() || str_(c['業種区分'], 40));
@@ -1443,14 +1484,14 @@ function createOutreachDraft_(companyId, o, now) {
   }
   var miss = missingOutreachColumns_();
   if (miss.length) return fail_('setup', 'setupSales を実行してください（不足：' + miss.slice(0, 4).join('、') + '）');
-  var to = str_(o.to, 200).trim(), reg = String(c['営業用メール'] || '').trim();
+  var to = str_(o.to, 200).trim(), reg = String(c['営業用メール'] || '').trim();   // 宛先は法人の行に記録した営業用メールだけ（曖昧な照合で見つけたアドレスは使わない）
   if (!reg || !emailOf_(reg) || emailOf_(reg) !== reg.toLowerCase()) return fail_('address_mismatch', '法人に営業用メールが記録されていません');
   if (!String(c['営業用メール取得元'] || '').trim()) return fail_('address_mismatch', '営業用メールの取得元が記録されていません');
   if (to.toLowerCase() !== reg.toLowerCase() || /[\r\n,;<>]/.test(to)) return fail_('address_mismatch', '宛先が法人の営業用メールと一致しません');
   var subjectIn = str_(o.subject, 200).replace(/[\r\n]+/g, ' ').replace(/\s*\[ref:[^\]]*\]/g, '').trim();
   var body = fillLp_(str_(o.body, 20000), lpPath, medium, cid);
   if (!subjectIn || !body.trim()) return fail_('body', '件名と本文が必要です');
-  var problems = outreachTextProblems_(subjectIn, body, { optOut: true });
+  var problems = outreachTextProblems_(subjectIn, body, { optOut: true, lpPath: lpPath });
   if (problems.length) return { ok: false, error: problems[0] === '運営者情報が未設定' ? '運営者情報が未設定' : 'body', message: problems.join('／'), problems: problems };
   if (typeof GmailApp === 'undefined') return fail_('gmail_unavailable', 'GmailApp が使えません');
   return withLock_(function () {
@@ -1506,12 +1547,41 @@ var RE_REFUSE = [
   new RegExp('今後[^。]{0,6}(?:不要|いりません|要りません|いらない|結構|けっこう)'),
   new RegExp(OPT_NOUN_ + '(?:は|も|を|など|等)?(?:今後|もう|一切|全て|すべて)?' + OPT_NEG_, 'i'),
   /(?:送ら|送信し|連絡し|ご連絡し|配信し|お送りし|案内し|営業し|電話し)ないで/,
-  /配信(?:を)?(?:停止|解除|中止|止め)|送信(?:を)?(?:停止|中止)|メルマガ[^。]{0,6}(?:解除|停止)|(?:登録|個人情報|アドレス)[^。]{0,6}(?:削除|消去|抹消)|削除してください/,
+  /配信(?:を)?(?:停止|解除|中止|止め)|送信(?:を)?(?:停止|中止)|メルマガ[^。]{0,6}(?:解除|停止)/,
+  // 削除は、こちらの連絡先・メールに当たるときだけ（「写真は削除してください」「個人情報の削除依頼ではありませんが」は拒否ではない）
+  /(?:当社|弊社|当方|私共|私ども|こちら)の?(?:情報|連絡先|データ|個人情報|アドレス|メールアドレス|登録)[^。]{0,6}(?:削除|消去|抹消)/,
+  /(?:メール|アドレス|メールアドレス|連絡先|リスト|配信先|登録|個人情報)[^。]{0,6}(?:削除|消去|抹消)(?!依頼ではあり|ではあり|の必要は|は不要)/,
   /(?:ご連絡|連絡|ご案内|案内|ご提案|メール|お電話|お知らせ)[^。]{0,6}(?:いただか|頂か|くださら|下さら)なくて(?:結構|けっこう|よい|良い|大丈夫)/,
-  /営業(?:メール|連絡|電話)?(?:は|を)?(?:お断り|不要|ご遠慮)|迷惑(?:です|メール)/,
+  /営業(?:メール|連絡|電話)?(?:は|を)?(?:お断り|不要|ご遠慮)|迷惑(?:です|メール)(?!フォルダ|ボックス|に入っ|フィルタ)/,
   /stop\s*contacting|unsubscribe|do\s*not\s*(?:contact|email)|don'?t\s*(?:contact|email)/i,
-  /訴え|通報/
+  // 訴え・通報は、送り手が行為を予告する形だけ（「入居者様から雨漏りの訴えがあり」は拒否ではない）
+  /(?:として|と|を|に)(?:通報|訴え)(?:ます|しま|いたしま|する|させて)|迷惑行為として|(?:警察|消費者センター|行政|当局)に(?:通報|訴え)/
 ];
+// チャネル限定の断り（「お電話は不要です」「今後の訪問は不要」）。メールの拒否ではないので、再連絡禁止にはしない（電話不可・訪問不可として記録）。「結構」は承諾にも使うので含めない
+var RE_CHANNEL_ONLY_ = /(?:今後の?|以後の?|これからの?)?(?:(?:お|ご)?電話|ご?訪問|お?伺い|電話営業)(?:は|も|を|など|等)?(?:今後|もう|一切)?(?:不要|いりません|要りません|ご遠慮|遠慮|お断り|ご無用|無用|お控え)|(?:電話|訪問)(?:は|を)?しないで/g;
+var RE_EMAIL_BEFORE_ = /(?:メール|ＤＭ|dm|fax|ファックス|ご?連絡|ご?案内|営業)(?:も|や|と|、)?$/i;
+// 拒否と同じ返信にある「依頼」の言い回し（拒否の文そのものと、否定された文は数えない）
+var RE_MIX_REQ_ = /お願いしたい|お願いできれば|お願いしたく|見積|依頼(?:したい|します|いたします|したく)|相談(?:したい|します|いたします|させて)|ご相談(?:したい|します|いたします|させて|です|ください)|来てほしい|来てもらいたい|来てください|来ていただ|資料(?:を|が|は)?(?:ください|下さい|送って|お送り|欲しい|ほしい|希望)|お話(?:を)?(?:伺|聞)|打ち合わせ(?:したい|をしたい)|商談|修繕(?:したい|してほしい|をお願い)|直したい|お伺いしたい/;
+/** チャネル限定の断りを取り除く。{ phone, visit, residual }。同じ節にメール等の拒否が含まれる（「メールも電話も不要」）ときは取り除かない */
+function channelOnlyRefusal_(text) {
+  var t = String(text || ''), res = { phone: false, visit: false, residual: t }, re = new RegExp(RE_CHANNEL_ONLY_.source, 'g'), m, out = '', last = 0;
+  while ((m = re.exec(t))) {
+    if (m.index === re.lastIndex) re.lastIndex++;
+    if (RE_EMAIL_BEFORE_.test(t.slice(Math.max(0, m.index - 8), m.index).replace(/[ \t\u3000]+/g, ''))) continue;
+    if (/電話/.test(m[0])) res.phone = true; else res.visit = true;
+    out += t.slice(last, m.index); last = m.index + m[0].length;
+  }
+  res.residual = out + t.slice(last);
+  return res;
+}
+/** 拒否の文を除いた本文に、依頼の言い回しがあるか（否定された文は数えない） */
+function hasRequestBesides_(text, refusal) {
+  var t = String(text || '').replace(refusal, '〓');
+  return t.split(/[。｡！!？?\n]+/).some(function (x) {
+    x = x.replace(/〓[をにのはもで、]*(?:お願い|依頼|希望)[^。]*/, '〓');       // 「配信停止をお願いします」は拒否そのもの
+    return x && !RE_NEG_STRONG.test(x) && RE_MIX_REQ_.test(x);
+  });
+}
 var REPLY_NOT_OPTOUT_PREFIX_ = /(?:折り返し|折返し|返信|返事|返答|ご返信|お返事|ご返答|お返し)の?$/;
 /** 受信拒否の言い回しを探す。見つかった文字列（なければ ''）。「折り返し（返信）のご連絡は不要」は返信不要の意味なので拒否としない */
 function optOutMatch_(text) {
@@ -1586,9 +1656,18 @@ function extractTrades_(text) { return uniq_(String(text).match(RE_TRADE) || [])
  */
 function classifyReply_(subject, body, from) {
   var text = nfkc_(str_(subject, 300) + '\n' + replyOwnText_(body));
-  var out = { category: '判断不能', evidence: '', secondary: [], technical: false, injection: false, bounce: false, negated: false, request: false };
+  var out = { category: '判断不能', evidence: '', secondary: [], technical: false, injection: false, bounce: false, negated: false, request: false, optOut: false, phoneBlocked: false, visitBlocked: false };
+  var ch = channelOnlyRefusal_(text);              // 「お電話は不要」だけの断りは、電話不可の記録にとどめる（メールの拒否ではない）
+  out.phoneBlocked = ch.phone; out.visitBlocked = ch.visit;
+  if (ch.phone || ch.visit) text = ch.residual;
   var ev = optOutMatch_(text);
-  if (ev) { out.category = '営業連絡拒否'; out.evidence = ev; return out; }
+  if (ev) {
+    out.optOut = true;                              // 再連絡禁止にする（安全側）
+    // 拒否と依頼が混在するときは、人が読めるよう新着の判断不能にする（再連絡禁止は変えない）
+    if (hasRequestBesides_(text.replace(/[ \t\u3000\u200b]+/g, ''), ev)) { out.evidence = '拒否表現と依頼が混在（人が確認）：' + ev; return out; }
+    out.category = '営業連絡拒否'; out.evidence = ev; return out;
+  }
+  if ((ch.phone || ch.visit) && !ch.residual.replace(/\s/g, '')) { out.evidence = 'チャネル限定の断り：' + (ch.phone ? '電話は不要（メールは可）' : '訪問は不要'); return out; }
   ev = firstMatch_(RE_AUTO, text) || (RE_BOUNCE.test(String(from || '')) ? 'mailer-daemon' : '');
   if (ev) { out.category = '自動返信'; out.evidence = ev; out.bounce = RE_BOUNCE.test(text) || RE_BOUNCE.test(String(from || '')); return out; }
   var inj = firstMatch_(RE_INJECT, text);
@@ -1734,11 +1813,14 @@ function processInbound_(act, comp, msg, own, now) {
   var row = { '返信ID': id, '営業活動ID': String(act.o['活動ID']), '法人ID': cid, 'スレッドID': String(act.o['スレッドID']), 'メッセージID': msg.id, '受信日時': nowStr_(msg.date), '差出人': str_(msg.from, 200), '抜粋': excerpt, '分類': cat, '根拠': cls.evidence + (cls.secondary.length ? '／併記：' + cls.secondary.join('、') : ''), '状態': '新着', '処理日時': nowStr_(now), '別ドメイン': foreign ? 'TRUE' : '', 'メモ': [foreign ? '別ドメインの差出人：要確認（段階は自動で変えない）' : '', banned ? '再連絡禁止の法人' : '', cls.injection ? '本文に指示らしい文あり（従わない）' : ''].filter(Boolean).join('／') };
   var today = dayStr_(now), apply = !foreign && !banned, nextAct = '', nextDate = '';
   var patch = {};
-  if (cat === '営業連絡拒否') {
+  if (cls.phoneBlocked) { updateCompanyLocked_(cid, { '電話不可': true }, now); row['メモ'] = (row['メモ'] ? row['メモ'] + '／' : '') + '電話は不要との返信：電話不可を記録（メールは可。再連絡禁止にはしていません）'; }
+  if (cls.visitBlocked) row['メモ'] = (row['メモ'] ? row['メモ'] + '／' : '') + '訪問は不要との返信（メールは可）';
+  if (cat === '営業連絡拒否' || cls.optOut) {
     // 他のどの処理より先に：再連絡禁止・失注・未送信の下書きを取り消す（別ドメインや禁止済みでも止める側に倒す）
     updateCompanyLocked_(cid, { '再連絡禁止': true, '営業段階': '失注', '失注理由': '営業連絡拒否', '次回行動': '', '次回行動日': '', '再営業予定日': '' }, now, { who: '営業連絡拒否（自動）', reason: '返信で営業連絡を拒否された' });
     var bl = blockCompany_(cid, '営業連絡拒否（自動）', now);
-    row['状態'] = '対応済み'; row['メモ'] = (row['メモ'] ? row['メモ'] + '／' : '') + '再連絡禁止に設定。返信は作りません（未送信の下書き ' + bl.drafts + ' 件を取消・リード ' + bl.leads + ' 件を除外）';
+    if (cat === '営業連絡拒否') { row['状態'] = '対応済み'; row['メモ'] = (row['メモ'] ? row['メモ'] + '／' : '') + '再連絡禁止に設定。返信は作りません（未送信の下書き ' + bl.drafts + ' 件を取消・リード ' + bl.leads + ' 件を除外）'; }
+    else { row['状態'] = '新着'; row['メモ'] = (row['メモ'] ? row['メモ'] + '／' : '') + '拒否表現と依頼が混在（人が確認）。念のため再連絡禁止に設定（未送信の下書き ' + bl.drafts + ' 件を取消・リード ' + bl.leads + ' 件を除外）。依頼の内容を読み、拒否でなければ人が解除する'; }
   } else if (cat === '自動返信') {
     row['状態'] = '対応済み';
     if (cls.bounce) { patch['検証状態'] = '要確認'; row['メモ'] = (row['メモ'] ? row['メモ'] + '／' : '') + '宛先不明の可能性：再送しない・別の公開連絡先を確認'; nextAct = ''; }
@@ -2631,17 +2713,19 @@ function todayModel_(now) {
   var leads = T('リード候補'), companies = T('法人'), cases = T('案件'), fees = T('報酬台帳'), replies = T('返信'), acts = T('営業活動');
   // 会社の同一判定は名前の表記ゆれ・支店・URL・メールドメイン・法人番号まで見る（除外・再連絡禁止の行を優先して当てる）
   var coKeys = companies.map(function (r) { return companyKeys_(r.o['法人名']); });
-  var idOf = function (hits) { var b = hits.filter(function (r) { return isBlockedCo_(r.o); })[0] || hits[0]; return String(b.o['法人ID']); };
+  var pickCk = function (broad, strict, fallback) {
+    var b = broad.filter(function (r) { return isBlockedCo_(r.o); })[0];      // 拒否・除外した会社は広い照合で見逃さない
+    if (b) return String(b.o['法人ID']);
+    return strict.length === 1 ? String(strict[0].o['法人ID']) : fallback;     // 同じ会社と言えるのは厳密に1件だけ。複数は別扱い（人が確認）
+  };
   var ckName = function (name) {
     var k = companyKeys_(name);
     if (!k.base) return '';
-    var hits = companies.filter(function (r, i) { return sameCompanyName_(k, coKeys[i]); });
-    return hits.length ? idOf(hits) : 'N:' + normalizeCompanyName_(name);
+    var x = { name: name };
+    return pickCk(companies.filter(function (r, i) { return sameCompanyName_(k, coKeys[i]); }), companies.filter(function (r) { return identityMatch_(coIdent_(r.o), x); }), 'N:' + normalizeCompanyName_(name));
   };
   var ckLead = function (o) {
-    var hits = companiesOfLead_(o, companies);
-    if (hits.length) return idOf(hits);
-    return String(o.org || '') ? 'N:' + normalizeCompanyName_(o.org) : 'I:' + o.item_id;
+    return pickCk(companiesOfLead_(o, companies), identityCompaniesOfLead_(o, companies), String(o.org || '') ? 'N:' + normalizeCompanyName_(o.org) : 'I:' + o.item_id);
   };
   var ckCase = function (o) { var id = String(o['法人ID'] || '').trim(); return COMPANY_ID_RE.test(id) ? id : ckName(o['会社名']); };
   var coById = {}; companies.forEach(function (r) { coById[String(r.o['法人ID'])] = r.o; });
@@ -3008,14 +3092,23 @@ function findLead_(itemId) {
   for (var i = 0; i < t.rows.length; i++) if (String(t.rows[i].o['item_id']) === id) return { table: t, row: t.rows[i] };
   return null;
 }
-/** リードに当たる法人（法人シートの行）。名前の表記ゆれ・支店名・URL・メールドメイン・法人番号で照合し、複数あれば除外・再連絡禁止の行を優先して返す（拒否した会社を見逃さない） */
+/** リードに当たる法人（法人シートの行）。同一判定（identityMatch_：法人ID・法人番号・名前の完全一致）だけで決める。候補が2件以上（曖昧）のときは null（人が選ぶ。leadCompanyAmbiguous_ で判別） */
 function companyForLead_(lead) {
   var t = readTable_('法人');
   if (!t) return null;
-  var hits = companiesOfLead_(lead, t.rows);
-  if (!hits.length) return null;
-  var pick = hits.filter(function (r) { return isBlockedCo_(r.o); })[0] || hits[0];
-  return { table: t, row: pick };
+  var hits = identityCompaniesOfLead_(lead, t.rows);
+  return hits.length === 1 ? { table: t, row: hits[0] } : null;
+}
+function leadCompanyAmbiguous_(lead) {
+  var t = readTable_('法人');
+  return !!t && identityCompaniesOfLead_(lead, t.rows).length > 1;
+}
+/** ブロック用：リードに当たりうる、除外・再連絡禁止の法人（広い照合）。無ければ null */
+function blockedCompanyOfLead_(lead) {
+  var t = readTable_('法人');
+  if (!t) return null;
+  var hits = companiesOfLead_(lead, t.rows).filter(function (r) { return isBlockedCo_(r.o); });
+  return hits.length ? { table: t, row: hits[0] } : null;
 }
 /**
  * リード候補の「判断」を変える。承認・電話にできるのは：ゲートが pass／期限内／営業チャネル（EMAIL_OK・FORM_OK・PHONE_FIRST）の記録がある／法人が除外・再連絡禁止でない、ときだけ。
@@ -3035,12 +3128,12 @@ function setLeadDecision_(itemId, decision, approver, reason, now) {
       if (o.gate_status !== 'pass') return fail_('gate', 'ゲートが通っていません（' + str_(o.gate_status, 20) + '）。承認できません');
       if (!leadNotExpired_(o, dayStr_(now))) return fail_('expired', '期限が切れています');
       if (LEAD_CHANNELS.indexOf(String(o.sales_channel || '')) < 0) return fail_('channel', '営業チャネルの記録がありません');
-      var co = companyForLead_(o);
-      if (co && isBlockedCo_(co.row.o)) return fail_('excluded', '除外・再連絡禁止の法人です');
+      var co = blockedCompanyOfLead_(o);          // ブロックは広い照合（見逃さない）
+      if (co) return fail_('excluded', '除外・再連絡禁止の法人です');
     } else if (decision !== '除外') {
       // 拒否・除外された会社のリードは、除外以外に戻せない（施工側確認・保留・判断の取り消しも不可）
-      var co2 = companyForLead_(o);
-      if (co2 && isBlockedCo_(co2.row.o)) return fail_('excluded', '除外・再連絡禁止の法人のリードです。除外以外にはできません');
+      var co2 = blockedCompanyOfLead_(o);
+      if (co2) return fail_('excluded', '除外・再連絡禁止の法人のリードです。除外以外にはできません');
       if (String(o['判断']) === '除外' && String(o['判断者']) === '営業連絡拒否（自動）') return fail_('excluded', '営業連絡を拒否された法人のリードです。除外以外にはできません');
     }
     var before = String(o['判断'] || '');
@@ -3088,6 +3181,7 @@ function blockers_() {
   else if (run.verdict === 'failed') add('night_run', '直近の夜間処理が失敗', '失敗したステップ：' + run.steps.filter(function (s) { return s.status === 'error'; }).map(function (s) { return s.name; }).join('、'));
   else if (run.verdict === 'partial') add('night_run', '直近の夜間処理が一部失敗', '動いた情報源の行は取り込みました。失敗したステップ：' + run.steps.filter(function (s) { return s.status === 'error'; }).map(function (s) { return s.name; }).join('、'));
   else if (run.stale) add('night_run', '夜間処理が ' + run.ageDays + ' 日以上、記録されていない', 'タスク スケジューラとネットワークを確認する');
+  if (run.found && run.steps.some(function (s) { return s.status === 'error' && /capability_sync/.test(String(s.name)); })) add('capability_sync', '施工能力の同期（capability_sync）が失敗：前回の台帳を使っています', 'ゲートは前回の capability.json（古い台帳）で判定されています。台帳の変更が反映されていない可能性があるため、同期が通るまで、施工能力の変更直後の候補は人が確認する');
   return out;
 }
 
@@ -3129,17 +3223,17 @@ function decisionStatusLine_(o, now) {
   return label + (at ? '（' + at + '）' : '');
 }
 function leadCard_(lead, now, acts) {
-  var o = lead.o, co = companyForLead_(o), eff = effectiveDecision_(o, now), medium = o.sales_channel === 'FORM_OK' ? 'form' : o.sales_channel === 'PHONE_FIRST' ? 'phone' : 'email';
+  var o = lead.o, co = companyForLead_(o), amb = !co && leadCompanyAmbiguous_(o), eff = effectiveDecision_(o, now), medium = o.sales_channel === 'FORM_OK' ? 'form' : o.sales_channel === 'PHONE_FIRST' ? 'phone' : 'email';
   var cid = co ? String(co.row.o['法人ID']) : '', lpPath = String(o.lp_path || '') || lpPathFor_(o.segment);
   var text = fillLp_(String(o['営業文面'] || ''), lpPath, medium, cid);
   return { kind: 'lead', id: String(o.item_id), title: String(o.title || ''), org: String(o.org || ''), priority: String(o.priority || ''), gate: String(o.gate_status || ''), gateReasons: String(o.gate_reasons || ''),
     why: String(o.why_now || ''), url: String(o.source_url || ''), fact: String(o.raw_quote || ''), factNote: '出典の原文', hypothesis: String(o.hypothesis || ''), channel: String(o.sales_channel || ''), channelEvidence: String(o.channel_evidence || ''),
-    deadline: leadDay_(o.deadline), decision: eff, invalid: String(o['判断無効理由'] || ''), text: text, phoneScript: String(o['電話台本'] || ''), companyId: cid, hasCompany: !!co, lp: lpStatus_(lpPath), next: String(o.next_action || ''),
+    deadline: leadDay_(o.deadline), decision: eff, invalid: String(o['判断無効理由'] || ''), text: text, phoneScript: String(o['電話台本'] || ''), companyId: cid, hasCompany: !!co, companyAmbiguous: amb, companyNote: amb ? '要確認：同じ名前の法人が複数あります。法人を選んでください（自動では選びません）' : '', lp: lpStatus_(lpPath), next: String(o.next_action || ''),
     statusLine: [decisionStatusLine_(o, now), cid ? activityStatusLine_(cid, now, acts) : ''].filter(Boolean).join('／') };
 }
 function companyCard_(co, row, now, acts) {
   var o = co.row.o, lead = null;
-  (readTable_('リード候補') || { rows: [] }).rows.forEach(function (r) { if (!lead && r.o.gate_status === 'pass' && leadMatchesCompany_(o, r.o)) lead = r.o; });
+  (readTable_('リード候補') || { rows: [] }).rows.forEach(function (r) { if (!lead && r.o.gate_status === 'pass' && identityMatch_(coIdent_(o), leadIdent_(r.o))) lead = r.o; });
   lead = lead || {};
   var ch = String(o['提案チャネル'] || lead.sales_channel || ''), medium = ch === 'FORM_OK' ? 'form' : ch === 'PHONE_FIRST' ? 'phone' : 'email';
   var lpPath = String(lead.lp_path || '') || lpPathFor_(lead.segment || o['業種区分']);
@@ -3265,7 +3359,7 @@ function sbDraft(id, text) {
     if (!co) return fail_('not_found', '法人が見つかりません');
     // 法人カード：法人の「提案チャネル」（記録）が必要。既定のチャネルは持たない（無ければ、同じ会社でゲートが通ったリードのチャネル）。ゲート（同じ会社のリード・営業受付条件）は createOutreachDraft_ が最新の状態で再確認する
     cid = id; channel = String(co.row.o['提案チャネル'] || '').trim();
-    if (!channel) { var gl = (readTable_('リード候補') || { rows: [] }).rows.filter(function (r) { return r.o.gate_status === 'pass' && LEAD_CHANNELS.indexOf(String(r.o.sales_channel || '')) >= 0 && leadMatchesCompany_(co.row.o, r.o); })[0]; channel = gl ? String(gl.o.sales_channel) : ''; }
+    if (!channel) { var gl = (readTable_('リード候補') || { rows: [] }).rows.filter(function (r) { return r.o.gate_status === 'pass' && LEAD_CHANNELS.indexOf(String(r.o.sales_channel || '')) >= 0 && identityMatch_(coIdent_(co.row.o), leadIdent_(r.o)); })[0]; channel = gl ? String(gl.o.sales_channel) : ''; }
     if (!channel) return fail_('channel', '法人に「提案チャネル」の記録がありません（EMAIL_OK／FORM_OK／PHONE_FIRST と、営業用メールの取得元）');
     base.to = String(co.row.o['営業用メール'] || ''); base.segment = String(co.row.o['業種区分'] || '');
     text = str_(text, 20000) || String(co.row.o['提案文面'] || '');
@@ -3275,6 +3369,7 @@ function sbDraft(id, text) {
     var o = f.row.o;
     if (effectiveDecision_(o, now) !== '承認') return fail_('not_approved', '先に「承認」を押してください（承認が無効・期限切れのときは、もう一度承認します）');
     var c = companyForLead_(o);
+    if (!c && leadCompanyAmbiguous_(o)) return fail_('ambiguous', '「' + str_(o.org, 60) + '」に当たる法人が複数あります（要確認）。人が法人を選ぶまで下書きは作りません');
     if (!c) return fail_('no_company', '法人シートに「' + str_(o.org, 60) + '」がありません。法人（営業用メールと取得元つき）を登録してください');
     if (o.gate_status !== 'pass' || !leadNotExpired_(o, dayStr_(now)) || LEAD_CHANNELS.indexOf(String(o.sales_channel || '')) < 0) return fail_('gate', 'ゲート・期限・営業チャネルを満たしていません（承認は無効です）');
     cid = String(c.row.o['法人ID']); channel = String(o.sales_channel || ''); base.to = String(c.row.o['営業用メール'] || ''); base.route = String(o.route || ''); base.lpPath = String(o.lp_path || ''); base.segment = String(o.segment || ''); base.leadId = String(o.item_id);
@@ -3298,7 +3393,9 @@ function sbPhone(id, result, memo) {
     var f = findLead_(id);
     if (!f) return fail_('not_found', '候補が見つかりません');
     lead = f.row.o; leadId = String(lead.item_id);
-    var c = companyForLead_(lead);              // 名前の表記ゆれ・支店・URL・メールドメインで照合し、拒否・除外した会社を優先して当てる
+    if (blockedCompanyOfLead_(lead)) return fail_('excluded', '除外・再連絡禁止の法人です。電話の記録は作りません（拒否・除外した会社に、新しい法人を作ることも、連絡することもしません）');
+    var c = companyForLead_(lead);              // 同一判定は厳密（法人ID・法人番号・名前の完全一致）。複数に当たるときは人が選ぶ
+    if (!c && leadCompanyAmbiguous_(lead)) return fail_('ambiguous', '「' + str_(lead.org, 60) + '」に当たる法人が複数あります（要確認）。人が法人を選ぶまで記録しません');
     if (c) cid = String(c.row.o['法人ID']);
     else {
       var added = addCompany_({ '法人名': str_(lead.org, 100) || str_(lead.title, 100), '業種区分': str_(lead.segment, 40), '取得元URL': str_(lead.source_url, 300), '取得日': dayStr_(now), '検証状態': '要確認' }, now);
@@ -3309,6 +3406,7 @@ function sbPhone(id, result, memo) {
   var cf = findCompanyById_(cid);
   if (!cf) return fail_('not_found', '法人が見つかりません');
   if (isBlockedCo_(cf.row.o) || blockedTwin_(cf.row.o)) return fail_('excluded', '除外・再連絡禁止の法人です。電話の記録は作りません（拒否・除外した会社に、新しい法人を作ることも、連絡することもしません）');
+  if (truthy_(cf.row.o['電話不可'])) return fail_('phone_blocked', '返信で電話は不要との連絡がありました。電話の記録は作りません（メールは人の判断）');
   var nextBy = { '担当者と話せた': ['資料送付の可否を確認して連絡する', 3], '不在・折返し': ['折り返しの電話をする', 1], '担当者不明': ['担当者を確認して再度電話する', 3], 'その他': ['', 0], '営業お断り': ['', 0] }[result];
   var note = str_(memo, 200).trim();
   var rec = recordActivityAndUpdateCompany_({ '法人ID': cid, '担当者': who, '手段': '電話', '内容要約': '電話：' + result + (note ? '／' + note : ''), '結果': result, '承認者': who, '次回行動': nextBy[0], '次回行動日': nextBy[1] ? addBizDayStr_(now, nextBy[1]) : '' }, now);

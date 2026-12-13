@@ -150,8 +150,11 @@ def make_item(page_url, text, link, title, fetched_at, ref, org_default='', sour
                 raw_quote=text[:EXCERPT_MAX], text=text[:1500], source_id=source_id, route=route, origin=origin)
 
 
-def items_from_page(page_url, data, fetched_at, ref, source_id='', route='', org_default='', master_names=None, origin='discover'):
-    """Candidate items from a fetched page. Returns (items, outside_links[(href,text)])."""
+def items_from_page(page_url, data, fetched_at, ref, source_id='', route='', org_default='', master_names=None, origin='discover', salts=None):
+    """Candidate items from a fetched page. Returns (items, outside_links[(href,text)]).
+
+    salts: optional persistent dict {base item_id (link + link text): [content salts]}. Once a link / link text has been salted (several different
+    notices behind it) it stays salted, so a group that shrinks to one item keeps its ids. The caller loads and saves it (pipeline state)."""
     text = decode(data) if isinstance(data, bytes) else data
     items, outside = [], []
     seen = set()
@@ -197,10 +200,16 @@ def items_from_page(page_url, data, fetched_at, ref, source_id='', route='', org
     for it, t, _l, _ti, _idt in cands:
         groups.setdefault(it['item_id'], set()).add(content_hash(t))
     for it, t, link, title, id_title in cands:
-        if len(groups[it['item_id']]) > 1:
+        base = it['item_id']
+        if len(groups[base]) > 1 or (salts is not None and salts.get(base)):
             kind = it['kind']
-            it = make_item(page_url, t, link, title, fetched_at, ref, org_default, source_id, route, origin=origin, id_title=id_title, id_salt=content_hash(t))
+            ch = content_hash(t)
+            it = make_item(page_url, t, link, title, fetched_at, ref, org_default, source_id, route, origin=origin, id_title=id_title, id_salt=ch)
             it['kind'] = kind
+            if salts is not None:
+                lst = salts.setdefault(base, [])
+                if ch not in lst:
+                    lst.append(ch)
         if it['item_id'] in seen:
             continue                                # the same notice repeated (identical content apart from dates)
         seen.add(it['item_id'])

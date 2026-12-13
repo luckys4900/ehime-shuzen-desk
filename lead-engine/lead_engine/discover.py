@@ -6,7 +6,7 @@ to manual-review.csv and is never fetched. Newly seen external sites go to sourc
 """
 import os
 
-from .common import append_csv, append_jsonl, col, host_key, item_sig, latest_by_id, norm_company, now_iso, read_csv, read_jsonl, today
+from .common import append_csv, append_jsonl, col, host_key, item_sig, latest_by_id, norm_company, now_iso, read_csv, read_json, read_jsonl, today, write_json
 from .extract import items_from_page
 from .registry import Registry
 
@@ -16,6 +16,19 @@ PROPOSAL_FIELDS = ['proposal_id', 'url', 'found_on', 'found_at', 'hint', '利用
 
 def master_names(dd):
     return {norm_company(col(r, '法人名')) for r in read_csv(os.path.join(dd, 'companies-master.csv')) if col(r, '法人名')}
+
+
+def load_salts(dd):
+    """Persistent content salts {base item_id (link + link text): [salts]}. Once salted, a link / link text stays salted (N-03)."""
+    d = read_json(os.path.join(dd, 'state', 'id-salts.json'), {})
+    return d if isinstance(d, dict) else {}
+
+
+def save_salts(dd, salts):
+    path = os.path.join(dd, 'state', 'id-salts.json')
+    if salts != read_json(path, {}):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_json(path, salts)
 
 
 def _manual(dd, what, reason, sid=''):
@@ -50,6 +63,7 @@ def run(dd, fetcher, run_id='', env=None):
         return out
     names = master_names(dd)
     ref = today(env)
+    salts = load_salts(dd)
     existing = {k: item_sig(v) for k, v in latest_by_id(read_jsonl(os.path.join(dd, 'candidates.jsonl'))).items()}
     for s in seeds:
         url, query, sid = col(s, 'seed_url'), col(s, 'query'), col(s, 'source_id')
@@ -77,12 +91,13 @@ def run(dd, fetcher, run_id='', env=None):
             continue
         out['fetched'] += 1
         items, outside = items_from_page(url, r['data'], now_iso(), ref, source_id=row['id'], route=row['route'],
-                                         org_default='', master_names=names)
+                                         org_default='', master_names=names, salts=salts)
         new = [dict(i, run_id=run_id) for i in items if existing.get(i['item_id']) != item_sig(i)]     # new, or changed (deadline, status ...) = refresh
         existing.update({i['item_id']: item_sig(i) for i in new})
         append_jsonl(os.path.join(dd, 'candidates.jsonl'), new)
         out['items'] += len(new)
         out['proposals'] += _propose(dd, reg, outside, url)
+    save_salts(dd, salts)
     if out['errors'] or (out['refused'] and not out['fetched']):
         out['status'] = 'source_error'
         out['detail'] = f"errors={out['errors']} refused={out['refused']}"
@@ -101,8 +116,10 @@ def single_view(dd, fetcher, url, run_id='manual', env=None):
         return dict(status='source_error', detail=f"HTTP {r['status']}", items=0)
     reg = Registry(dd)
     row = reg.match_url(url)
+    salts = load_salts(dd)
     items, outside = items_from_page(url, r['data'], now_iso(), today(env), source_id=row['id'] if row else '', route=row['route'] if row else '',
-                                     master_names=master_names(dd), origin='single-view')
+                                     master_names=master_names(dd), origin='single-view', salts=salts)
+    save_salts(dd, salts)
     existing = {c['item_id'] for c in read_jsonl(os.path.join(dd, 'candidates.jsonl'))}
     new = [dict(i, run_id=run_id) for i in items if i['item_id'] not in existing]
     append_jsonl(os.path.join(dd, 'candidates.jsonl'), new)

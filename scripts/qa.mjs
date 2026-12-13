@@ -24,6 +24,14 @@ const results = { base: BASE, date: new Date().toISOString(), checks: [], failur
 const fail = (m) => { results.failures.push(m); };
 const ok = (m) => { results.checks.push(m); };
 
+
+// 文単位の検査（。で分ける）。未確認の対応範囲・見積形式の語を含む文に、ヘッジが無ければ、その文を返す
+const CLAIM_RES = [/小さな修繕/, /小修繕/, /[1１一]か所/, /水まわり|水回り/, /電気/, /照明/, /清掃/, /クリーニング/, /屋根/, /見積.*(?:分け|内訳|区分)|(?:分け|内訳|区分).*見積/];
+const HEDGE_RE = /対応可否|確認のうえ|ご相談ください/;
+export function unhedgedClaims(text) {
+  return String(text).split('。').map((x) => x.trim()).filter(Boolean).filter((x) => CLAIM_RES.some((r) => r.test(x)) && !HEDGE_RE.test(x));
+}
+
 const browser = await chromium.launch();
 const linkSet = new Set();
 
@@ -219,6 +227,9 @@ for (const sub of ['', 'kanri/', 'kaitori/', 'shop/']) {
   const t = await page.evaluate(() => document.body.textContent.replace(/\s+/g, ' '));
   const hit = ['小修繕も', '1件から', '写真で見積', '繁忙期も', '小修繕', '写真見積', '全域対応可能', '全域が対象'].filter((w) => t.includes(w));
   if (hit.length) fail(`repair/${sub}: unconfirmed claim wording: ` + hit.join(',')); else ok(`repair/${sub}: no unconfirmed-claim wording`);
+  // 言い換えにも効く、文単位の確認：未確認の対応範囲・見積の形式に当たる語が、ヘッジ（対応可否・確認のうえ・ご相談ください）の無い文にあれば失敗
+  const sentHits = unhedgedClaims(t);
+  if (sentHits.length) fail(`repair/${sub}: unhedged claim sentence: ` + sentHits.join(' / ')); else ok(`repair/${sub}: every scope/quote claim sentence carries a hedge`);
 }
 
 // ---- 案件相談フォーム（デモモード）：3ステップ・入力チェック・写真・下書き・計測 ----

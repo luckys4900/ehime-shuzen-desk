@@ -181,9 +181,21 @@ def strip_dates(text):
     return re.sub(r'\s+', ' ', t).strip()
 
 
+# Status / closure words. A notice that closes (受付終了 ...) is still the SAME notice, so these must not move its content hash (and so its id).
+_STATUS_WORDS = ['受付は終了しました', '募集は終了しました', '受付を終了しました', '募集を終了しました', '終了いたしました', '終了しました', '受付終了', '募集終了', '公募終了', '掲載終了', '応募終了',
+                 '受付締切', '募集締切', '締め切りました', '締切済み', '締切済', '締め切り済み', '受付中', '募集中', '公募中', '掲載中', '締め切り', '締切', '終了']
+_STATUS_RE = re.compile('|'.join(re.escape(w) for w in _STATUS_WORDS))
+
+
+def strip_status(text):
+    """The text with status / closure words removed (受付中, 受付終了, 募集終了, 締切, 終了しました ...)."""
+    return re.sub(r'\s+', ' ', _STATUS_RE.sub(' ', text or '')).strip()
+
+
 def content_hash(text):
-    """Hash of the normalised body WITHOUT dates: tells two different notices behind the same link / link text apart."""
-    return hashlib.sha256(norm_text(strip_dates(text)).encode('utf-8')).hexdigest()[:10]
+    """Hash of the normalised body WITHOUT dates and status words: tells two different notices behind the same link / link text apart,
+    and does not change when one of them closes."""
+    return hashlib.sha256(norm_text(strip_status(strip_dates(text))).encode('utf-8')).hexdigest()[:10]
 
 
 def item_id(source_url, title, deadline='', salt=''):

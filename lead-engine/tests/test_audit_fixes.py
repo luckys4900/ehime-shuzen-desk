@@ -5,7 +5,7 @@ import unittest
 from lead_engine import channels, extract
 from lead_engine.capability import Capability
 from lead_engine.classify import apply_llm, classify_rules
-from lead_engine.common import fold, item_id, strip_dates
+from lead_engine.common import content_hash, fold, item_id, strip_dates
 from lead_engine.gates import PENDING, PASS, evaluate
 
 TODAY = datetime.date(2026, 12, 13)
@@ -92,6 +92,49 @@ class StableItemIdTests(unittest.TestCase):
     def test_identical_notice_repeated_is_one_item(self):
         p = '<p>松山市の外壁改修工事 公募 見積参加会社の募集 <a href="/koubo.pdf">外壁改修工事 公募</a> 令和9年1月10日まで</p>'
         self.assertEqual(len(self.ids('<html><body>' + p + p.replace('1月10日', '2月10日') + '</body></html>')[0]), 1)
+
+
+class SaltStabilityTests(unittest.TestCase):
+    """N-03: a content salt must not move when a notice closes or when its group shrinks."""
+    P1 = '松山市の外壁改修工事 公募 見積参加会社の募集 <a href="/koubo.pdf">外壁改修工事 公募</a> 令和9年1月10日まで'
+    P2 = '今治市の外壁改修工事 公募 見積参加会社の募集 <a href="/koubo.pdf">外壁改修工事 公募</a> 令和9年3月10日まで'
+
+    def run_page(self, *paras, salts=None):
+        html = '<html><body>' + ''.join(f'<p>{p}</p>' for p in paras) + '</body></html>'
+        items, _ = extract.items_from_page('http://x.invalid/list', html, '2026-12-13T00:00:00+09:00', TODAY, salts=salts)
+        return {i['org'] or i['text'][:3]: i for i in items}
+
+    def test_closing_a_notice_keeps_its_id_and_changes_its_signature(self):
+        from lead_engine.common import item_sig
+        a = self.run_page(self.P1, self.P2)
+        b = self.run_page(self.P1 + ' 受付終了', self.P2)
+        self.assertEqual(sorted(i['item_id'] for i in a.values()), sorted(i['item_id'] for i in b.values()))
+        ida = [i for i in a.values() if '松山市' in i['text']][0]
+        idb = [i for i in b.values() if '松山市' in i['text']][0]
+        self.assertEqual(ida['item_id'], idb['item_id'])
+        self.assertNotEqual(item_sig(ida), item_sig(idb))        # same id, changed content = a refresh, so a prior approval is invalidated downstream
+        for w in ('受付終了', '募集終了', '締切', '終了しました', '受付中'):
+            self.assertEqual(content_hash(self.P1), content_hash(self.P1 + ' ' + w), w)
+
+    def test_group_shrinking_to_one_keeps_existing_ids(self):
+        salts = {}
+        two = self.run_page(self.P1, self.P2, salts=salts)
+        self.assertEqual(len(two), 2)
+        self.assertTrue(salts)                                   # persisted once assigned
+        one = self.run_page(self.P1, salts=salts)
+        ids_two = {i['item_id'] for i in two.values() if '松山市' in i['text']}
+        self.assertEqual({i['item_id'] for i in one.values()}, ids_two)
+        # without the persisted salt the id would have changed (the old behaviour)
+        self.assertNotEqual({i['item_id'] for i in self.run_page(self.P1).values()}, ids_two)
+        # and a closing + shrinking at once still keeps it
+        self.assertEqual({i['item_id'] for i in self.run_page(self.P1 + ' 受付終了', salts=salts).values()}, ids_two)
+
+    def test_discover_persists_salts(self):
+        import tempfile
+        from lead_engine import discover
+        with tempfile.TemporaryDirectory() as dd:
+            discover.save_salts(dd, {'L-x': ['abc']})
+            self.assertEqual(discover.load_salts(dd), {'L-x': ['abc']})
 
 
 class SalesRouteVariantTests(unittest.TestCase):
