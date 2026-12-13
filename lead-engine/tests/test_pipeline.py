@@ -97,7 +97,11 @@ class GateAndPriorityTests(DataDirTest):
     def test_tradeless_area_imama_pending(self):
         c = Capability(None)
         self.assertEqual(c.match_trades([])[0], 'pending')
-        self.assertEqual(c.match_area('今治市')[0], 'pending')
+        self.assertEqual(c.match_area('今治市')[0], 'pass')
+        self.assertEqual(c.match_area('愛南町')[0], 'pass')
+        self.assertEqual(c.match_area('久万高原町')[0], 'pass')
+        self.assertEqual(c.match_area('高松市')[0], 'pending')
+        self.assertEqual(c.match_area('')[0], 'pending')
         self.assertEqual(c.match_area('大阪市')[0], 'pending')
         self.assertEqual(c.match_area('松前町')[0], 'pass')
         self.assertEqual(c.match_trades(['一般的な建物修繕', '内装', '外壁修繕'])[0], 'pass')

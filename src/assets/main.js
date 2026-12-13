@@ -44,12 +44,12 @@
   var ENTRY = entryInfo();
 
   /* ---------- 入口コピーの比較（営業実験）：URL の ?offer= でヒーローの主CTAの文言と相談の種類を切り替える ----------
-     quote（今ある1件を見積相談）／feasibility（写真で対応可否を確認）／second（繁忙時の第二施工店として相談・愛媛修繕デスクのみ）。
+     quote（今ある1件を見積相談）／feasibility（写真で対応可否を確認）／second（繁忙時のもう一つの相談窓口として相談・愛媛修繕デスクのみ）。
      どの入口から来たかは、送信データの entry と計測イベントの offer に残る。 */
   var OFFERS = {
     quote: { label: '今ある1件を見積相談', intent: 'quote' },
     feasibility: { label: '写真で対応可否を確認', intent: 'feasibility' },
-    second: { label: '繁忙時の第二施工店として相談', intent: 'quote', only: 'repair' }
+    second: { label: '繁忙時のもう一つの相談窓口として相談', intent: 'quote', only: 'repair' }
   };
   var OFFER = (function () {
     // 最初に開いたURLの ?offer= を、同じタブ内のページ移動（業種別ページ→フォーム等）でも引き継ぐ
