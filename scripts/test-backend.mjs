@@ -55,6 +55,14 @@ export function makeEnv(opts = {}) {
     getParents: () => { const pid = id === 'folder1' ? 'drive-root' : (folderParent[id] || 'someone-elses-folder'); let used = false; return { hasNext: () => !used, next: () => { used = true; return mkFolder(pid); } }; },
   });
   let locked = false;
+  // メニュー・ダイアログの模擬（onOpen / showCaseCard 用）。ui.answers に入力を積む（null は「キャンセル」）
+  const ui = { answers: [], prompts: [], alerts: [], menus: [], replies: [] };   // replies: alert（YES/NO）への返事を積む。空なら NO
+  const fakeUi = {
+    ButtonSet: { OK: 'OK', OK_CANCEL: 'OK_CANCEL', YES_NO: 'YES_NO' }, Button: { OK: 'OK', CANCEL: 'CANCEL', YES: 'YES', NO: 'NO' },
+    prompt: (title, msg) => { ui.prompts.push({ title, msg }); const a = ui.answers.shift(); return { getSelectedButton: () => (a === null || a === undefined ? 'CANCEL' : 'OK'), getResponseText: () => a || '' }; },
+    alert: (title, msg, set) => { ui.alerts.push({ title, msg, set }); return set === 'YES_NO' ? (ui.replies.shift() || 'NO') : 'OK'; },
+    createMenu: (name) => { const m = { name, items: [] }; ui.menus.push(m); const b = { addItem: (label, fn) => { m.items.push({ label, fn }); return b; }, addSeparator: () => b, addToUi() {} }; return b; },
+  };
   const env = {
     console: { error: () => {}, warn: (m) => warns.push(String(m)), log: console.log },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = v; } }) },
@@ -71,6 +79,7 @@ export function makeEnv(opts = {}) {
     SpreadsheetApp: {
       openById: (id) => { assert.equal(id, 'sheet1'); return { getSheetByName: (n) => (hdr[n] !== undefined ? mkSheet(n) : null), insertSheet: (n) => { rows[n] = []; return mkSheet(n); } }; },
       newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
+      getUi: () => fakeUi,
     },
     // フォルダは ID=名前で扱う。createFolder したものは親が作成元。親が分からない ID（設定した写真フォルダの外）は別の親を持つ
     DriveApp: { getFolderById: (id) => mkFolder(id) },
@@ -87,7 +96,7 @@ export function makeEnv(opts = {}) {
   const post = (obj) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(obj) } }).text);
   // 台帳の列は位置ではなく列名で参照する（列の追加に強くするため）
   const col = (row, header) => row[env.CASE_HEADERS.indexOf(header)];
-  return { env, post, rows, files, mails, props, col, hdr, trashed, formulas, cache, folderParent, warns };
+  return { env, post, rows, files, mails, props, col, hdr, trashed, formulas, cache, folderParent, warns, ui };
 }
 
 if (process.argv[1] === new URL(import.meta.url).pathname) runTests();
@@ -337,7 +346,7 @@ t('doPost never returns company / fee / activity data and has no read route', ()
     const text = JSON.stringify(post(body));
     assert.ok(!/テスト不動産|example\.com|C-0001|F-0001|報酬|法人/.test(text), text);
   }
-  assert.deepEqual(Object.keys(post({ ...base })).sort(), ['caseId', 'ok']);
+  assert.deepEqual(Object.keys(post({ ...base })).sort(), ['business_line', 'caseId', 'ok']);
   assert.deepEqual(Object.keys(post({ formType: 'x' })).sort(), ['error', 'ok']);
   assert.ok(!/テスト不動産|C-0001/.test(env.doGet().text));
   assert.equal(rows['法人'].length, 1);
@@ -768,6 +777,241 @@ t('F-04 English date-like text (Jan 2, 2 Jan, March 2027) is stored as text; ord
   assert.equal(col(r, '会社名'), 'Jan 2'); assert.equal(col(r, 'ご担当者名'), '2 Jan'); assert.equal(col(r, '補足説明'), 'March 2027'); assert.equal(col(r, '物件住所'), 'Dec. 25, 2026'); assert.equal(col(r, '物件エリア'), 'May 5');
   assert.equal(env.cellFor_('会社名', 'Jan 2'), "'Jan 2");
   for (const s of ['Matsuyama Tokyo', 'Marching band', 'Decor 5 Inc', '松山不動産']) assert.equal(env.cellFor_('会社名', s), s);
+});
+
+// ---------- 案件カード（LINE）と運用ヘルパー ----------
+// 架空の値だけ：会社「テスト不動産株式会社」、担当「試験 太郎」、電話 090-5550-0100、example.com
+const PII = { company: 'テスト不動産株式会社', name: '試験 太郎', tel: '090-5550-0100', email: 'taro.shiken@example.com', address: '愛媛県松山市テスト町1丁目2-3 テストマンション101' };
+const cardPost = (over = {}) => ({ ...base, business_line: 'repair_desk', company: PII.company, name: PII.name, tel: PII.tel, email: PII.email, address: PII.address, area: '松山市', segment: '管理会社', ptype: '賃貸マンション', occupancy: '空室', urgency: '早めに対応したい', timing: '来月中', intent: '見積の相談', services: ['建具・設備まわり'], note: '補足：試験 太郎 090-5550-0100', photos: [{ name: 'a.jpg', dataUrl: png }, { name: 'b.jpg', dataUrl: png }], ...over });
+const leaks = (text) => [PII.company, '試験', '太郎', '5550', 'taro.shiken', 'example.com', '1丁目2-3', 'テストマンション', '101', 'folders/'].filter((x) => text.includes(x));
+t('addressParts_: Japanese address shapes keep the municipality + 町名 only (番地・号・建物名 dropped); unsure → municipality only', () => {
+  const { env } = fresh();
+  const area = (a) => env.addressParts_(a).area;
+  assert.equal(area('松山市○○町1丁目2-3 ○○マンション101'), '松山市○○町');
+  assert.equal(area('愛媛県松山市三番町4丁目6-2'), '松山市三番町');
+  assert.equal(area('愛媛県松山市石井一丁目2番3号'), '松山市石井');
+  assert.equal(area('〒790-0001 愛媛県松山市テスト町２－３－４ ハイツ１階'), '松山市テスト町');          // 郵便番号・全角数字
+  assert.equal(area('今治市北宝来町2-3-4'), '今治市北宝来町');
+  assert.equal(area('愛媛県上浮穴郡久万高原町菅生1-2'), '上浮穴郡久万高原町菅生');
+  assert.equal(area('松山市 ○○町5番地'), '松山市○○町');
+  assert.equal(area('松山市テストマンション101'), '松山市');                      // 建物名らしい → 市だけ
+  assert.equal(area('松山市3-4-5'), '松山市');                                    // 町名が無い
+  assert.equal(area('松山市'), '松山市');
+  assert.equal(area('松山市二番地1'), '松山市');                                    // 町名らしくない
+  assert.equal(area('どこかの住所'), ''); assert.equal(area(''), ''); assert.equal(area(undefined), '');
+});
+t('maskPii_: URLs, emails, phone numbers, postal codes, 番地 and the case\'s own name/company are masked', () => {
+  const { env } = fresh();
+  const m = (x, k) => env.maskPii_(x, k);
+  assert.equal(m('連絡は 090-5550-0100 まで'), '連絡は ［電話番号］ まで');
+  assert.equal(m('TEL 089 555 0100 または０９０５５５０１００'), 'TEL ［電話番号］ または［電話番号］');
+  assert.equal(m('a.b@example.com へ'), '［メール］ へ'); assert.equal(m('https://example.com/x?y=1 と www.example.com'), '［URL］ と ［URL］');
+  assert.equal(m('〒790-0001'), '［郵便番号］'); assert.equal(m('松山市テスト町1丁目2-3'), '松山市テスト町［番地］'); assert.equal(m('2番地3号'), '［番地］');
+  assert.equal(m('壁のひび割れ、2か所、築20年'), '壁のひび割れ、2か所、築20年');                  // 通常の数字は残す
+  assert.equal(m('試験 太郎様の物件', ['試験 太郎', 'テスト不動産株式会社']), '［非公開］様の物件');
+  assert.equal(m('X', ['X']), 'X');                                                    // 1文字は伏せない
+});
+t('buildCaseCard_: allowlisted fields only; no company, name, phone, email, exact address or photo folder URL, even inside 相談内容', () => {
+  const { env, post, rows, col } = fresh();
+  const leakyService = ['試験 太郎です。090-5550-0100 か taro.shiken@example.com', 'https://example.com/a へ', '場所は' + PII.address + '。', 'テスト不動産株式会社より', '別の連絡先 0899-55-0100 と other@example.org'];     // 1項目は100文字まで
+  const r = post(cardPost({ services: leakyService, note: '補足にも試験 太郎 090-5550-0100' }));
+  assert.equal(r.ok, true);
+  const res = J(env.buildCaseCard_(r.caseId));
+  assert.equal(res.ok, true);
+  assert.deepEqual(leaks(res.text), [], res.text);
+  for (const needle of [r.caseId, '愛媛修繕デスク', '管理会社', '松山市', '町名まで：松山市テスト町', '賃貸マンション', '空室', '見積の相談', '早めに対応したい', '来月中', '写真：2枚', '回答期限：【要設定】', '写真は受託回答後に共有します']) assert.ok(res.text.includes(needle), needle);
+  assert.ok(!res.text.includes('補足'));                                                // 補足説明は載せない（許可リストに無い）
+  assert.ok(!res.internalNote.includes('http') && /写真フォルダ/.test(res.internalNote));
+  assert.match(res.text, /相談内容：.*［非公開］.*［URL］.*［電話番号］.*［メール］/);
+  assert.ok(!res.text.includes('other@') && !res.text.includes('0899'));
+  assert.equal(env.buildCaseCard_(r.caseId, '12/20 18時まで').text.includes('回答期限：12/20 18時まで'), true);
+  assert.equal(col(rows['案件'][0], '写真枚数'), 2);
+  assert.deepEqual(J(env.buildCaseCard_('MAT-00000000-999')), { ok: false, error: 'not_found' });
+});
+t('caseCardText_: allowlist, not blocklist - unknown/new columns never appear; 相談内容 is truncated to ~200 chars after masking', () => {
+  const { env } = fresh();
+  const row = { 案件番号: 'MAT-20270101-001', サービス: '愛媛修繕デスク', 相談内容: 'あ'.repeat(500), 新しい列: 'SECRET-NEW-COLUMN', 補足説明: 'SECRET-NOTE', 会社名: PII.company, 写真フォルダ: 'https://drive.example/folders/MAT-20270101-001', 写真枚数: 0 };
+  const text = env.caseCardText_(row);
+  assert.ok(!/SECRET|テスト不動産|drive\.example/.test(text));
+  const line = text.split('\n').find((l) => l.startsWith('相談内容：'));
+  assert.equal(line, '相談内容：' + 'あ'.repeat(200) + '…');
+  assert.ok(text.includes('写真：0枚'));
+  const short = env.caseCardText_({ ...row, 相談内容: '短い' }); assert.ok(short.includes('相談内容：短い') && !short.includes('…'));
+  // 電話番号が切り口にかかる位置でも、先にマスクしてから切るので一部が漏れない
+  const edge = env.caseCardText_({ ...row, 相談内容: 'あ'.repeat(195) + ' 090-5550-0100' });
+  assert.ok(!/5550|090/.test(edge), edge);
+});
+t('buildCaseCardAccepted_: refused before acceptance; after acceptance adds ONLY full address + photo folder URL (contact only with the flag)', () => {
+  const { env, post } = fresh();
+  const r = post(cardPost());
+  assert.match(env.buildCaseCardAccepted_(r.caseId).error, /現地調査以降/);                      // 案件相談のまま
+  env.setCaseSalesStage_(r.caseId, '現地調査');
+  assert.match(env.buildCaseCardAccepted_(r.caseId).error, /施工パートナーID/);                  // パートナー未記入
+  assert.equal(env.updateCaseFields_(r.caseId, { 施工パートナーID: 'PTN-20270101-001' }).ok, true);
+  const first = env.buildCaseCard_(r.caseId).text;
+  const acc = J(env.buildCaseCardAccepted_(r.caseId, '12/20'));
+  assert.equal(acc.ok, true);
+  const added = acc.text.split('\n').filter((l) => !first.split('\n').includes(l));
+  assert.deepEqual(added.map((l) => l.split('：')[0].slice(0, 8)), ['【案件のご依頼（', '回答期限', '物件住所', '写真フォルダ']);   // 見出し・回答期限（12/20 を指定）・住所・写真フォルダだけが増える
+  assert.ok(acc.text.includes('物件住所：' + PII.address) && /写真フォルダ：https:\/\/drive\.example\/folders\/MAT-/.test(acc.text));
+  assert.ok(!acc.text.includes('写真は受託回答後に共有します'));
+  for (const x of [PII.company, '試験', '太郎', '5550', 'taro.shiken']) assert.ok(!acc.text.includes(x), x);                  // 連絡先は載せない
+  const withContact = J(env.buildCaseCardAccepted_(r.caseId, '', { includeContact: true }));
+  assert.ok(withContact.text.includes('先方の電話番号：' + PII.tel) && withContact.text.includes('先方のメール：' + PII.email));
+  assert.ok(!withContact.text.includes(PII.company) && !withContact.text.includes('試験'));
+  assert.ok(!env.buildCaseCardAccepted_(r.caseId, '', { includeContact: 'yes' }).text.includes(PII.tel));    // true 以外は無効
+  env.setCaseSalesStage_(r.caseId, '失注', '見送り');
+  assert.equal(env.buildCaseCardAccepted_(r.caseId).ok, false);
+});
+t('menu: onOpen adds 案件カード menu; the dialog prompts for the case number and shows the card text (cancel does nothing)', () => {
+  const { env, post, ui } = fresh();
+  env.onOpen();
+  assert.equal(ui.menus[0].name, '運営メニュー'); assert.deepEqual(ui.menus[0].items.map((i) => i.fn), ['showCaseCard', 'showCaseCardAccepted', 'runSetupSales', 'runPurgeTestCasesDryRun', 'runPurgeTestCasesExecute', 'runPurgeOldPhotosDryRun', 'runPurgeOldPhotosExecute']);
+  for (const i of ui.menus[0].items) assert.equal(typeof env[i.fn], 'function');          // メニューから呼べる（末尾が _ でない）関数
+  const r = post(cardPost());
+  ui.answers.push(r.caseId, '12/20');
+  const shown = env.showCaseCard();
+  assert.equal(ui.alerts.length, 1); assert.equal(ui.alerts[0].msg, shown); assert.ok(shown.includes(r.caseId) && shown.includes('回答期限：12/20')); assert.deepEqual(leaks(shown), []);
+  ui.answers.push(null); assert.equal(env.showCaseCard(), null); assert.equal(ui.alerts.length, 1);
+  ui.answers.push('MAT-00000000-999', ''); assert.match(env.showCaseCard(), /カードを作れません：not_found/);
+  ui.answers.push(r.caseId, ''); assert.match(env.showCaseCardAccepted(), /現地調査以降/);
+});
+t('setCaseSalesStage_: validates the stage list, 失注 needs a 失注理由 (kept in メモ), unknown case is refused', () => {
+  const { env, post, rows, col } = fresh();
+  const r = post(cardPost());
+  assert.deepEqual(J(env.setCaseSalesStage_(r.caseId, '謎の段階')), { ok: false, error: 'invalid', fields: ['営業段階'] });
+  assert.deepEqual(J(env.setCaseSalesStage_(r.caseId, '失注')), { ok: false, error: 'invalid', fields: ['失注理由'] });
+  assert.deepEqual(J(env.setCaseSalesStage_(r.caseId, '失注', '   ')), { ok: false, error: 'invalid', fields: ['失注理由'] });
+  assert.equal(col(rows['案件'][0], '営業段階'), '案件相談');
+  for (const s of ['施工側確認', '現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金']) { assert.equal(env.setCaseSalesStage_(r.caseId, s).ok, true); assert.equal(col(rows['案件'][0], '営業段階'), s); }
+  assert.equal(env.setCaseSalesStage_(r.caseId, '失注', '先方の都合で中止').ok, true);
+  assert.equal(col(rows['案件'][0], '営業段階'), '失注'); assert.match(col(rows['案件'][0], 'メモ'), /失注理由：先方の都合で中止/);
+  assert.equal(env.setCaseSalesStage_('MAT-00000000-999', '成約').error, 'not_found');
+});
+t('updateCaseFields_: only operator columns, validated (法人ID must exist, amounts are integers)', () => {
+  const { env, post, rows, col } = fresh();
+  const r = post(cardPost());
+  env.addCompany_({ 法人名: 'テスト不動産株式会社' });
+  assert.deepEqual(J(env.updateCaseFields_(r.caseId, { 会社名: '書き換え' })), { ok: false, error: 'invalid', fields: ['会社名'] });
+  assert.deepEqual(J(env.updateCaseFields_(r.caseId, { 営業段階: '成約' })).fields, ['営業段階']);
+  assert.deepEqual(J(env.updateCaseFields_(r.caseId, { 法人ID: 'C-0099', 成約金額: '12.5', 対応状況: '謎' })).fields, ['法人ID', '成約金額', '対応状況']);
+  assert.equal(env.updateCaseFields_(r.caseId, { 法人ID: 'C-0001', 見積金額: 100000, 成約金額: 90000, 成約: 'YES', 対応状況: '正式見積' }).ok, true);
+  const row = rows['案件'][0];
+  assert.equal(col(row, '法人ID'), 'C-0001'); assert.equal(col(row, '見積金額'), 100000); assert.equal(col(row, '成約金額'), 90000); assert.equal(col(row, '対応状況'), '正式見積');
+  assert.equal(col(row, '法人ID(候補・要確認)'), '');
+  assert.equal(env.updateCaseFields_('MAT-00000000-999', { 成約: 'YES' }).error, 'not_found');
+});
+t('createFeeForCase_ uses 成約金額 (not 見積金額); markFeeInvoiced_ / cancelFee_ / recordPayment_ keep the ledger consistent', () => {
+  const { env, post, rows, props } = fresh();
+  const FH = env.FEE_HEADERS, fc = (i, h) => rows['報酬台帳'][i][FH.indexOf(h)];
+  const r = post(cardPost());
+  props.FEE_RATE = '0.07';                                                              // 動作確認用の仮の率（実際の報酬率ではない）
+  assert.match(env.createFeeForCase_(r.caseId).error, /成約以降/);
+  env.setCaseSalesStage_(r.caseId, '成約');
+  assert.match(env.createFeeForCase_(r.caseId).error, /成約金額/);
+  env.updateCaseFields_(r.caseId, { 見積金額: 100000, 成約金額: 200000, 成約: 'YES', 施工パートナーID: 'PTN-20270101-001' });
+  const f = J(env.createFeeForCase_(r.caseId, { 報酬発生条件: '(条件を記入)', 根拠: '(合意の所在)' }));
+  assert.equal(f.ok, true); assert.equal(f.fee, 14000); assert.equal(f.total, 15400);          // 200000 × 0.07、見積100000 ではない
+  assert.equal(fc(0, '成約金額(税抜)'), 200000); assert.equal(fc(0, '施工パートナーID'), 'PTN-20270101-001'); assert.equal(fc(0, '法人ID'), '');
+  assert.match(env.createFeeForCase_(r.caseId).error, /登録済み/);                          // 二重登録しない
+  assert.equal(env.markFeeInvoiced_(f.id, '2027/02/01', '2027/02/28').ok, true);
+  assert.equal(fc(0, '状態'), '請求済'); assert.ok(sheetStr(fc(0, '請求日')).startsWith('2027/02/01'));
+  assert.deepEqual(J(env.markFeeInvoiced_(f.id, '2/1')), { ok: false, error: 'invalid', fields: ['請求日／入金予定日（yyyy/MM/dd）'] });
+  assert.equal(env.recordPayment_(f.id, '2027/02/20', 15400).status, '入金済');
+  assert.equal(env.markFeeInvoiced_(f.id, '2027/03/01').error, 'already_paid'); assert.equal(env.cancelFee_(f.id, '誤り').error, 'already_paid');
+  assert.equal(env.markFeeInvoiced_('F-0099', '2027/02/01').error, 'not_found');
+});
+t('cancelFee_: needs a reason, marks 取消, recordPayment_ / markFeeInvoiced_ refuse it, and a new fee for the same case can then be created', () => {
+  const { env, post, rows, props } = fresh();
+  const FH = env.FEE_HEADERS;
+  const r = post(cardPost()); props.FEE_RATE = '0.07';
+  env.setCaseSalesStage_(r.caseId, '成約'); env.updateCaseFields_(r.caseId, { 成約金額: 100000 });
+  const f = env.createFeeForCase_(r.caseId);
+  assert.deepEqual(J(env.cancelFee_(f.id, ' ')), { ok: false, error: 'invalid', fields: ['取消理由'] });
+  assert.equal(env.cancelFee_(f.id, '成約後のキャンセル').status, '取消');
+  assert.equal(rows['報酬台帳'][0][FH.indexOf('状態')], '取消'); assert.match(rows['報酬台帳'][0][FH.indexOf('メモ')], /取消：成約後のキャンセル/);
+  assert.equal(env.recordPayment_(f.id, '2027/02/20', 7000).error, 'cancelled'); assert.equal(env.markFeeInvoiced_(f.id, '2027/02/01').error, 'cancelled');
+  assert.equal(env.cancelFee_(f.id, 'again').already, true);
+  assert.equal(env.createFeeForCase_(r.caseId).ok, true);                                  // 取消済みなら作り直せる
+});
+
+t('response carries business_line (enum only) so e2e-live can verify it; unknown lines come back as unknown', () => {
+  const { post } = fresh();
+  assert.deepEqual(post({ ...base, business_line: 'repair_desk' }).business_line, 'repair_desk');
+  assert.equal(post({ ...base, business_line: 'sale_support' }).business_line, 'sale_support');
+  assert.equal(post({ ...base, business_line: '<script>' }).business_line, 'unknown');
+  const r = post({ ...base }); assert.deepEqual(Object.keys(r).sort(), ['business_line', 'caseId', 'ok']);
+  assert.ok(!JSON.stringify(r).includes('松山不動産'));
+  assert.match(readFileSync(new URL('./e2e-live.mjs', import.meta.url), 'utf8'), /j\.business_line !== c\.line/);
+});
+t('operator wrappers (no trailing _, no arguments): purge dry runs change nothing; execute asks YES/NO first and does nothing on NO or when no dialog', () => {
+  const e = withToken();
+  const { env, post, rows, ui, trashed } = e;
+  for (const n of ['runSetupSales', 'runPurgeTestCasesDryRun', 'runPurgeTestCasesExecute', 'runPurgeOldPhotosDryRun', 'runPurgeOldPhotosExecute', 'showCaseCard', 'showCaseCardAccepted']) { assert.equal(typeof env[n], 'function', n); assert.ok(!n.endsWith('_')); assert.equal(env[n].length, 0, n); }
+  post({ ...base, test: true, e2e_token: TK, photos: [{ name: 'a.jpg', dataUrl: png }] }); post({ ...base });
+  const dry = J(env.runPurgeTestCasesDryRun());
+  assert.equal(dry.dryRun, true); assert.equal(dry.count, 1); assert.equal(rows['案件'].length, 2); assert.equal(trashed.length, 0);
+  env.runPurgeTestCasesExecute();                                                    // 返事なし＝NO
+  assert.equal(ui.alerts.at(-2).set, 'YES_NO'); assert.equal(rows['案件'].length, 2); assert.equal(trashed.length, 0);
+  assert.match(ui.alerts.at(-1).msg, /中止しました/);
+  ui.replies.push('YES');
+  const done = J(env.runPurgeTestCasesExecute());
+  assert.equal(done.dryRun, false); assert.equal(rows['案件'].length, 1); assert.equal(trashed.length, 1);
+  assert.equal(J(env.runPurgeTestCasesExecute()).count, 0);                           // 対象なしなら確認も出さない
+  // 写真：期間未設定なら何もしない。設定して古い終了案件があっても、NO なら動かさない
+  assert.equal(J(env.runPurgeOldPhotosDryRun()).ok, false); assert.equal(J(env.runPurgeOldPhotosExecute()).ok, false);
+  e.props.PHOTO_RETENTION_MONTHS = '24';
+  post({ ...base, photos: [{ name: 'a.jpg', dataUrl: png }] });
+  const h = env.CASE_HEADERS; rows['案件'][1][h.indexOf('対応状況')] = '写真報告'; rows['案件'][1][h.indexOf('受付日時')] = '2020/01/10 10:00:00';
+  const before = trashed.length;
+  assert.equal(J(env.runPurgeOldPhotosDryRun()).count, 1); env.runPurgeOldPhotosExecute(); assert.equal(trashed.length, before);
+  ui.replies.push('YES'); assert.equal(J(env.runPurgeOldPhotosExecute()).dryRun, false); assert.equal(trashed.length, before + 1);
+  assert.equal(J(env.runSetupSales()).ok, true);
+});
+t('wrappers without a dialog (no UI available) never delete', () => {
+  const e = withToken();
+  e.post({ ...base, test: true, e2e_token: TK });
+  e.env.SpreadsheetApp.getUi = () => { throw new Error('no ui'); };
+  e.env.runPurgeTestCasesExecute();
+  assert.equal(e.rows['案件'].length, 1);
+});
+t('新しい列: 営業活動 の 所要時間(分)・経費(円) と 報酬台帳 の 成約日 are appended at the END; setupSales migrates existing sheets', () => {
+  const { env, hdr } = makeEnv();
+  assert.deepEqual(J(env.ACTIVITY_HEADERS.slice(-3)), ['承認日時', '所要時間(分)', '経費(円)']); assert.equal(env.FEE_HEADERS.at(-1), '成約日');
+  assert.equal(env.FEE_HEADERS.at(-2), 'メモ');
+  const old = makeEnv();
+  old.hdr['営業活動'] = old.hdr['営業活動'].slice(0, -2); old.hdr['報酬台帳'] = old.hdr['報酬台帳'].slice(0, -1);
+  old.env.setupSales(); old.env.setupSales();
+  assert.deepEqual(J(old.hdr['営業活動']), J(old.env.ACTIVITY_HEADERS)); assert.deepEqual(J(old.hdr['報酬台帳']), J(old.env.FEE_HEADERS));
+  void hdr;
+});
+t('営業活動 の 所要時間(分)・経費(円): non-negative integers only (strict, like yen); stored as numbers; optional', () => {
+  const { env, rows } = fresh();
+  env.addCompany_({ 法人名: 'テスト不動産株式会社' });
+  const a = { 法人ID: 'C-0001', 担当者: '担当A', 手段: '電話', 内容要約: '架空の通話', 承認者: '承認者B' };
+  const H = env.ACTIVITY_HEADERS;
+  assert.equal(env.recordActivity_(a).ok, true);                                               // 未入力でよい
+  assert.equal(rows['営業活動'][0][H.indexOf('所要時間(分)')], ''); assert.equal(rows['営業活動'][0][H.indexOf('経費(円)')], '');
+  assert.equal(env.recordActivity_({ ...a, '所要時間(分)': 30, '経費(円)': '1500' }).ok, true);
+  assert.strictEqual(rows['営業活動'][1][H.indexOf('所要時間(分)')], 30); assert.strictEqual(rows['営業活動'][1][H.indexOf('経費(円)')], 1500);
+  assert.equal(env.recordActivity_({ ...a, '所要時間(分)': 0, '経費(円)': 0 }).ok, true);          // 0 は有効
+  for (const bad of [-1, 1.5, '1.5', '-3', 'abc', '0x10', ' 5', true, {}, NaN, 1e300, '9'.repeat(17)]) {
+    const r = J(env.recordActivity_({ ...a, '所要時間(分)': bad }));
+    assert.equal(r.ok, false, String(bad)); assert.deepEqual(r.fields, ['所要時間(分)']);
+    assert.deepEqual(J(env.recordActivity_({ ...a, '経費(円)': bad })).fields, ['経費(円)']);
+  }
+  assert.equal(rows['営業活動'].length, 3);
+  assert.equal(env.recordActivityAndUpdateCompany_({ ...a, '所要時間(分)': 10, '経費(円)': 200 }).ok, true);
+});
+t('報酬台帳 の 成約日: recorded by createFee_/createFeeForCase_ (yyyy/MM/dd only)', () => {
+  const { env, rows, props, post } = fresh(); props.FEE_RATE = '0.07';
+  const FH = env.FEE_HEADERS;
+  assert.equal(env.createFee_({ 案件ID: 'X-1', 成約金額: 100000, 成約日: '2027/03/05' }).ok, true);
+  assert.equal(sheetStr(rows['報酬台帳'][0][FH.indexOf('成約日')]), '2027/03/05');
+  assert.match(env.createFee_({ 案件ID: 'X-2', 成約金額: 100000, 成約日: '3/5' }).error, /成約日/); assert.equal(rows['報酬台帳'].length, 1);
+  assert.equal(env.createFee_({ 案件ID: 'X-3', 成約金額: 100000 }).ok, true); assert.equal(rows['報酬台帳'][1][FH.indexOf('成約日')], '');
+  const r = post(cardPost()); env.setCaseSalesStage_(r.caseId, '成約'); env.updateCaseFields_(r.caseId, { 成約金額: 100000 });
+  assert.equal(env.createFeeForCase_(r.caseId, { 成約日: '2027/03/06' }).ok, true); assert.equal(sheetStr(rows['報酬台帳'][2][FH.indexOf('成約日')]), '2027/03/06');
 });
 console.log(`backend tests passed: ${passed}`);
 }

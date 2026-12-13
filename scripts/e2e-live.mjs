@@ -52,7 +52,7 @@ for (const c of cases) {
     else {
       if (j.ok !== true) errs.push('ok:true ではありません: ' + JSON.stringify(j));
       if (!/^TEST-[A-Z]+-\d{8}-\d{3}$/.test(String(j.caseId))) errs.push('案件番号が TEST- 形式ではありません（スクリプト プロパティ E2E_TOKEN が一致していない可能性。本番の案件として記録された場合は手で削除）: ' + j.caseId);
-      if (j.business_line !== undefined && j.business_line !== c.line) errs.push('business_line の応答が一致しません: ' + j.business_line);
+      if (j.business_line !== c.line) errs.push('business_line の応答が一致しません（期待 ' + c.line + '、実際 ' + j.business_line + '。応答に business_line が無いときは Code.gs が古いまま：新バージョンでデプロイし直す）');
     }
     if (errs.length) { failed++; console.error(`NG  ${c.line}: ${errs.join(' / ')}`); }
     else { console.log(`OK  ${c.line}: ${j.caseId}`); sent.push({ line: c.line, label: c.label, id: j.caseId }); }

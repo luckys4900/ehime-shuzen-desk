@@ -35,9 +35,9 @@ var STAGE_MAP = { '案件受付': '案件相談', '内容確認': '案件相談'
 // ---- 営業台帳（法人／営業活動／報酬台帳）。案件とは別シートで管理する ----
 var COMPANY_HEADERS = ['法人ID', '法人名', '法人名(正規化)', '業種区分', '所在地(市町)', '公式URL', '公開連絡先', '営業受付条件', '法人番号', '取得元URL', '取得日', '検証状態', '除外', 'スコア合計', 'スコア根拠', '優先度', '営業段階', '担当者', '最終接触日', '次回行動', '次回行動日', '再営業予定日', '失注理由', '担当変更履歴', 'メモ'];
 var COMPANY_STAGES = ['未接触', '接触済み', '返信あり', '商談', '案件相談', '失注'];
-var ACTIVITY_HEADERS = ['活動ID', '日時', '法人ID', '担当者', '手段', '内容要約', '結果', '次回行動', '次回行動日', '承認者', '承認日時'];
+var ACTIVITY_HEADERS = ['活動ID', '日時', '法人ID', '担当者', '手段', '内容要約', '結果', '次回行動', '次回行動日', '承認者', '承認日時', '所要時間(分)', '経費(円)'];
 var ACTIVITY_METHODS = ['メール', '電話', '訪問', 'フォーム', 'その他'];
-var FEE_HEADERS = ['報酬ID', '案件ID', '法人ID', '施工パートナーID', '成約金額(税抜)', '報酬率', '報酬額(税抜)', '消費税', '報酬額(税込)', '報酬発生条件', '請求日', '入金予定日', '入金日', '入金額', '差異', '状態', '根拠(契約書・合意の所在)', 'メモ'];
+var FEE_HEADERS = ['報酬ID', '案件ID', '法人ID', '施工パートナーID', '成約金額(税抜)', '報酬率', '報酬額(税抜)', '消費税', '報酬額(税込)', '報酬発生条件', '請求日', '入金予定日', '入金日', '入金額', '差異', '状態', '根拠(契約書・合意の所在)', 'メモ', '成約日'];
 var FEE_STATES = ['未請求', '請求済', '入金済', '差異あり', '取消'];
 var PARTNER_STATUSES = ['INTERVIEW_PENDING', 'YELLOW', 'GREEN', 'RED', 'TEST_READY'];
 var COMPANY_ID_RE = /^C-\d{4,}$/;
@@ -369,7 +369,7 @@ function handleCase_(d, now) {
   try {
     notify_((isTest ? '[TEST]' : '') + '【案件相談｜' + lineName + '】' + caseId + '｜' + str_(d.company, 60) + '｜' + services, lines);
   } catch (e4) { console.error(e4); appendCaseMemo_(caseId, '通知失敗'); }
-  return { ok: true, caseId: caseId };
+  return { ok: true, caseId: caseId, business_line: line };      // business_line は列挙値（repair_desk／sale_support／unknown）だけで、個人情報ではない
 }
 
 function handlePartner_(d, now) {
@@ -654,6 +654,7 @@ function recordActivity_(a, now) {
   if (!str_(a['担当者']).trim()) errors.push('担当者');
   if (ACTIVITY_METHODS.indexOf(str_(a['手段'])) < 0) errors.push('手段');
   if (!str_(a['内容要約']).trim()) errors.push('内容要約');
+  ['所要時間(分)', '経費(円)'].forEach(function (k) { if (a[k] !== undefined && a[k] !== null && a[k] !== '' && intYen_(a[k]) === null) errors.push(k); });   // 0 以上の整数だけ（金額と同じ厳密な検証）
   var outbound = !a.inbound;
   if (outbound && !str_(a['承認者']).trim()) errors.push('承認者');
   if (errors.length) return { ok: false, error: 'invalid', fields: errors };
@@ -661,6 +662,7 @@ function recordActivity_(a, now) {
     var t = mustTable_('営業活動');
     var o = {};
     ACTIVITY_HEADERS.forEach(function (h) { o[h] = a[h] === undefined ? '' : a[h]; });
+    ['所要時間(分)', '経費(円)'].forEach(function (k) { if (o[k] !== '' && o[k] !== null) o[k] = intYen_(o[k]); else o[k] = ''; });
     o['活動ID'] = nextSeqId_('A', 5);
     o['日時'] = nowStr_(now);
     if (outbound && !o['承認日時']) o['承認日時'] = nowStr_(now);
@@ -729,6 +731,7 @@ function createFee_(p, now) {
   var c = calcFee_(p['成約金額'], rate, prop_('FEE_ROUNDING', 'floor'), prop_('TAX_RATE', '0.10'));
   if (!c.ok) return c;
   if (!str_(p['案件ID']).trim()) return { ok: false, error: '案件IDが必要' };
+  if (p['成約日'] !== undefined && p['成約日'] !== '' && !/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(str_(p['成約日']))) return { ok: false, error: '成約日は yyyy/MM/dd' };
   return withLock_(function () {
     var t = mustTable_('報酬台帳');
     for (var k = 0; k < t.rows.length; k++) {
@@ -737,7 +740,7 @@ function createFee_(p, now) {
     var o = {
       '案件ID': p['案件ID'], '法人ID': p['法人ID'] || '', '施工パートナーID': p['施工パートナーID'] || '', '成約金額(税抜)': yen_(p['成約金額']),
       '報酬率': Number(rate), '報酬額(税抜)': c.fee, '消費税': c.tax, '報酬額(税込)': c.total, '報酬発生条件': p['報酬発生条件'] || '',
-      '状態': '未請求', '根拠(契約書・合意の所在)': p['根拠'] || '', 'メモ': p['メモ'] || ''
+      '状態': '未請求', '根拠(契約書・合意の所在)': p['根拠'] || '', 'メモ': p['メモ'] || '', '成約日': p['成約日'] || ''
     };
     o['報酬ID'] = nextSeqId_('F', 4);
     appendObj_(t.sheet, t.headers, o);
@@ -877,6 +880,299 @@ function purgeTestCases_(dryRun) {
     });
   }
   return { ok: true, dryRun: !apply, count: targets.length, cases: targets.map(function (x) { return x.caseId; }), skipped: skipped };
+}
+
+// =====================================================================
+// 案件の運用ヘルパー（営業段階・案件の項目・報酬の請求／取消）
+// いずれもスプレッドシートの操作・スクリプトエディタから運営者が実行する。doPost／doGet からは呼ばない
+// =====================================================================
+
+/** 案件番号で「案件」シートの1行を探す。見つからなければ null */
+function findCaseRow_(caseNumber) {
+  var id = str_(caseNumber, 60).trim();
+  if (!id) return null;
+  var t = readTable_('案件');
+  if (!t) return null;
+  for (var i = 0; i < t.rows.length; i++) if (String(t.rows[i].o['案件番号']) === id) return { table: t, row: t.rows[i] };
+  return null;
+}
+
+function setCaseCell_(found, header, value) {
+  var col = found.table.headers.indexOf(header) + 1;
+  if (col < 1) return false;
+  found.table.sheet.getRange(found.row.n, col).setValue(cellFor_(header, value));
+  return true;
+}
+
+/**
+ * 案件の営業段階を変える（案件シートの「営業段階」列）。段階は SALES_CASE_STAGES のどれか。
+ * 「失注」にするときは reason（失注理由）が必須で、案件シートのメモ列に「失注理由：…」として残す（案件シートには専用の列が無い）。
+ */
+function setCaseSalesStage_(caseNumber, stage, reason) {
+  stage = str_(stage, 30);
+  if (SALES_CASE_STAGES.indexOf(stage) < 0) return { ok: false, error: 'invalid', fields: ['営業段階'] };
+  if (stage === '失注' && !str_(reason, 500).trim()) return { ok: false, error: 'invalid', fields: ['失注理由'] };
+  return withLock_(function () {
+    var found = findCaseRow_(caseNumber);
+    if (!found) return { ok: false, error: 'not_found' };
+    setCaseCell_(found, '営業段階', stage);
+    var note = str_(reason, 500).trim();
+    if (note) appendCaseMemo_(String(found.row.o['案件番号']), (stage === '失注' ? '失注理由：' : '営業段階→' + stage + '：') + note);
+    return { ok: true, stage: stage };
+  });
+}
+
+// 運営者が案件シートに手で入れる列のうち、このヘルパーで書いてよいもの（ここに無い列・公開フォームの列は書かない）
+var CASE_EDITABLE_ = ['法人ID', '施工パートナーID', '見積金額', '成約', '成約金額', '粗利', '対応状況'];
+/**
+ * 案件シートの運営者用の列を更新する（検証つき）。法人ID は「法人」シートに存在するものだけ、金額は円の整数、対応状況は CASE_STAGES のどれか。
+ * 営業段階は setCaseSalesStage_ で変える
+ */
+function updateCaseFields_(caseNumber, patch) {
+  var keys = Object.keys(patch || {});
+  var bad = keys.filter(function (k) { return CASE_EDITABLE_.indexOf(k) < 0; });
+  if (bad.length) return { ok: false, error: 'invalid', fields: bad };
+  var errors = [];
+  keys.forEach(function (k) {
+    var v = patch[k];
+    if (k === '法人ID' && !findCompanyById_(v)) errors.push(k);
+    if ((k === '見積金額' || k === '成約金額') && yen_(v) === null) errors.push(k);
+    if (k === '対応状況' && CASE_STAGES.indexOf(str_(v)) < 0) errors.push(k);
+  });
+  if (errors.length) return { ok: false, error: 'invalid', fields: errors };
+  return withLock_(function () {
+    var found = findCaseRow_(caseNumber);
+    if (!found) return { ok: false, error: 'not_found' };
+    keys.forEach(function (k) { setCaseCell_(found, k, patch[k]); });
+    return { ok: true };
+  });
+}
+
+var CASE_FEE_STAGES_ = ['成約', '施工完了', '報酬請求'];
+/**
+ * 案件の「成約金額」（税抜）を基準に報酬を1行つくる。見積金額ではなく成約金額が基準。営業段階が成約以降で、成約金額が入っているときだけ。
+ * 法人ID は人が確認して入れた列だけを使う（「候補」列は使わない）
+ */
+function createFeeForCase_(caseNumber, p, now) {
+  p = p || {};
+  var found = findCaseRow_(caseNumber);
+  if (!found) return { ok: false, error: 'not_found' };
+  var o = found.row.o;
+  if (CASE_FEE_STAGES_.indexOf(String(o['営業段階'])) < 0) return { ok: false, error: '営業段階が成約以降ではありません' };
+  if (yen_(o['成約金額']) === null) return { ok: false, error: '成約金額が未入力または不正' };
+  return createFee_({ 案件ID: String(o['案件番号']), 法人ID: String(o['法人ID'] || ''), 施工パートナーID: String(o['施工パートナーID'] || ''), 成約金額: o['成約金額'], 報酬発生条件: p['報酬発生条件'] || '', 根拠: p['根拠'] || '', メモ: p['メモ'] || '', 成約日: p['成約日'] || '' }, now);
+}
+
+function findFeeRow_(feeId) {
+  var t = mustTable_('報酬台帳');
+  for (var i = 0; i < t.rows.length; i++) if (String(t.rows[i].o['報酬ID']) === String(feeId)) return { table: t, row: t.rows[i] };
+  return null;
+}
+function setFeeCells_(found, vals) {
+  Object.keys(vals).forEach(function (k) { found.table.sheet.getRange(found.row.n, found.table.headers.indexOf(k) + 1).setValue(cellFor_(k, vals[k])); });
+}
+
+/** 報酬を「請求済」にする（報酬台帳の「請求日」「入金予定日」「状態」列）。日付は yyyy/MM/dd。取消・入金済の行は変えない */
+function markFeeInvoiced_(feeId, invoiceDate, dueDate) {
+  var re = /^\d{4}\/\d{1,2}\/\d{1,2}$/;
+  if (!re.test(str_(invoiceDate)) || (dueDate && !re.test(str_(dueDate)))) return { ok: false, error: 'invalid', fields: ['請求日／入金予定日（yyyy/MM/dd）'] };
+  return withLock_(function () {
+    var found = findFeeRow_(feeId);
+    if (!found) return { ok: false, error: 'not_found' };
+    var st = String(found.row.o['状態']);
+    if (st === '取消') return { ok: false, error: 'cancelled' };
+    if (st === '入金済') return { ok: false, error: 'already_paid' };
+    var vals = { '請求日': invoiceDate, '状態': '請求済' };
+    if (dueDate) vals['入金予定日'] = dueDate;
+    setFeeCells_(found, vals);
+    return { ok: true, status: '請求済' };
+  });
+}
+
+/** 報酬を「取消」にする（報酬台帳の「状態」「メモ」列）。理由が必須。入金済の行は取り消さない（返金など人が判断する） */
+function cancelFee_(feeId, reason) {
+  var why = str_(reason, 500).trim();
+  if (!why) return { ok: false, error: 'invalid', fields: ['取消理由'] };
+  return withLock_(function () {
+    var found = findFeeRow_(feeId);
+    if (!found) return { ok: false, error: 'not_found' };
+    var st = String(found.row.o['状態']);
+    if (st === '取消') return { ok: true, status: '取消', already: true };
+    if (st === '入金済') return { ok: false, error: 'already_paid' };
+    var old = String(found.row.o['メモ'] || '');
+    setFeeCells_(found, { '状態': '取消', 'メモ': (old ? old + '／' : '') + '取消：' + why });
+    return { ok: true, status: '取消' };
+  });
+}
+
+// =====================================================================
+// LINE 用の案件カード（施工パートナーへ運営者が手で貼る短い文面。自動送信はしない）
+// 項目は許可リスト（allowlist）方式：ここに書いた項目だけをカードに載せる。会社名・ご担当者名・電話・メール・住所の全体・写真フォルダ URL は、
+// 初回カード（buildCaseCard_）には絶対に載せない。受託後（buildCaseCardAccepted_）だけ、住所の全体と写真フォルダ URL を足す。
+// =====================================================================
+
+var CARD_BUILDING_RE_ = /マンション|ハイツ|コーポ|アパート|ビル|荘|ハウス|レジデンス|メゾン|パレス|コート|タワー|団地|ヒルズ|邸|棟|号室/;
+var CARD_PREF_RE_ = /^(?:北海道|東京都|京都府|大阪府|[^\s都道府県\d]{2,3}県)/;
+var CARD_MASK_ = '［非公開］';
+
+function nfkc_(s) { s = String(s === undefined || s === null ? '' : s); try { return s.normalize('NFKC'); } catch (e) { return s; } }
+
+/**
+ * 住所を「市区町村」と「町名」に分ける（純粋関数）。番地・丁目・号・建物名は捨てる。
+ * 町名に自信がないとき（建物名らしい・数字で始まる・市区町村が読めない）は town を空にして市区町村だけを返す。読めなければすべて空
+ */
+function addressParts_(addr) {
+  var s = nfkc_(str_(addr, 300)).replace(/^〒?\s*\d{3}-?\d{4}\s*/, '').replace(/^\s+/, '').replace(CARD_PREF_RE_, '').replace(/^\s+/, '');
+  var m = /^([^\s\d]{1,5}?郡[^\s\d]{1,6}?[町村]|[^\s\d]{1,6}?[市区町村])/.exec(s);
+  if (!m) return { municipality: '', town: '', area: '' };
+  var muni = m[1];
+  var rest = s.slice(muni.length).replace(/^\s+/, '');
+  var tm = /^[^\s\d\-A-Za-z（(]+/.exec(rest);
+  var town = tm ? tm[0].replace(/^(?:大字|字)/, '').replace(/[一二三四五六七八九十]+丁目$/, '') : '';
+  if (!town || town.length > 8 || CARD_BUILDING_RE_.test(town) || /(?:番地|番|号|丁目|室|階)$/.test(town)) town = '';
+  return { municipality: muni, town: town, area: muni + town };
+}
+
+/**
+ * カードに載せる自由記述の無害化（純粋関数）。known＝その案件の会社名・担当者名・電話・メール・住所（本文中に出てきたら伏せる）。
+ * そのうえで URL・メール・郵便番号・電話番号らしい数字・番地らしい表記を伏せる（安全側：多少多めに伏せる）
+ */
+function maskPii_(text, known) {
+  var s = nfkc_(text);
+  (known || []).forEach(function (k) {
+    k = nfkc_(str_(k, 300)).trim();
+    if (k.length >= 2) s = s.split(k).join(CARD_MASK_);
+  });
+  return s
+    .replace(/https?:\/\/\S+|www\.\S+/gi, '［URL］')
+    .replace(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/g, '［メール］')
+    .replace(/\+?\d[\d\-‐\s().]{7,}\d/g, function (m) { return m.replace(/\D/g, '').length >= 9 ? '［電話番号］' : m; })
+    .replace(/〒?\s*\d{3}[-‐]\d{4}/g, '［郵便番号］')
+    .replace(/\d+\s*丁目(?:\s*\d+)?(?:\s*-\s*\d+)*\s*号?|\d+\s*番地?(?:\s*\d+\s*号?)?|\d+-\d+(?:-\d+)?/g, '［番地］');
+}
+
+function cardTrunc_(s, max) { s = String(s).replace(/\s+/g, ' ').trim(); return s.length > max ? s.slice(0, max) + '…' : s; }
+
+/**
+ * 案件カードの本文（純粋関数）。rowObj＝「案件」シートの1行（列名→値）。
+ * opts.deadline＝回答期限（空なら【要設定】）／opts.accepted＝受託後のカード（住所の全体と写真フォルダ URL を足す）／opts.includeContact＝受託後のカードに電話・メールを足す（既定は載せない）。
+ * 戻り値は文字列
+ */
+function caseCardText_(rowObj, opts) {
+  opts = opts || {};
+  var r = rowObj || {};
+  var known = [r['会社名'], normalizeCompanyName_(r['会社名']).length >= 3 ? normalizeCompanyName_(r['会社名']) : '', r['ご担当者名'], r['電話番号'], r['メールアドレス'], /\d/.test(str_(r['物件住所'])) ? r['物件住所'] : ''];
+  str_(r['ご担当者名'], 100).split(/[\s　]+/).forEach(function (p) { known.push(p); });
+  var parts = addressParts_(r['物件住所']);
+  var lines = [];
+  var add = function (label, v, max) { var x = cardTrunc_(maskPii_(v, known), max || 60); if (x) lines.push(label + '：' + x); };
+  lines.push(opts.accepted ? '【案件のご依頼（受託後）】' + str_(r['案件番号'], 60) : '【案件のご相談】' + str_(r['案件番号'], 60));
+  add('サービス', r['サービス']);
+  add('業種', r['業種']);
+  add('物件エリア', parts.municipality || r['物件エリア'], 30);
+  if (parts.municipality) lines.push('町名まで：' + parts.area);
+  add('物件・建物種別', r['物件・建物種別']);
+  add('使用状況', r['使用状況']);
+  add('相談の種類', r['相談の種類']);
+  add('相談内容', r['相談内容'], 200);
+  add('緊急度', r['緊急度']);
+  add('希望時期', r['希望時期']);
+  var photos = Number(r['写真枚数']) || 0;
+  lines.push('写真：' + photos + '枚');
+  lines.push('回答期限：' + (cardTrunc_(maskPii_(opts.deadline, known), 40) || '【要設定】'));
+  if (opts.accepted) {
+    var addr = cardTrunc_(str_(r['物件住所'], 300), 120);
+    if (addr) lines.push('物件住所：' + addr);
+    var url = str_(r['写真フォルダ'], 300).trim();
+    if (/^https:\/\/\S+$/.test(url)) lines.push('写真フォルダ：' + url);
+    if (opts.includeContact) {
+      if (str_(r['電話番号'], 30).trim()) lines.push('先方の電話番号：' + str_(r['電話番号'], 30).trim());
+      if (str_(r['メールアドレス'], 200).trim()) lines.push('先方のメール：' + str_(r['メールアドレス'], 200).trim());
+    }
+  } else {
+    lines.push('写真は受託回答後に共有します');
+  }
+  return lines.join('\n');
+}
+
+/** 初回カード。戻り値 {ok, text, internalNote}。internalNote は運営者向けのメモで、LINE には貼らない（写真フォルダの URL は含まない） */
+function buildCaseCard_(caseNumber, deadline) {
+  var found = findCaseRow_(caseNumber);
+  if (!found) return { ok: false, error: 'not_found' };
+  var folder = /^https:/.test(String(found.row.o['写真フォルダ'] || ''));
+  return { ok: true, text: caseCardText_(found.row.o, { deadline: deadline }), internalNote: folder ? '写真は案件シートの「写真フォルダ」列にあります（社内のみ。受託回答後に、相手の Google アカウントへ閲覧権限を付けて共有してください）' : '写真フォルダはありません' };
+}
+
+// 受託後のカードを作れる営業段階（現地調査以降）。失注・案件相談・施工側確認の案件には作らない
+var CARD_ACCEPTED_STAGES_ = ['現地調査', '見積提出', '成約', '施工完了', '報酬請求', '報酬入金'];
+/**
+ * 受託後のカード。条件：案件の営業段階が現地調査以降、かつ「施工パートナーID」が入っている（運営者が、受託の回答を受けて記入した後）。
+ * 初回カードに、物件住所の全体と写真フォルダの URL を足す。お客様の会社名・担当者名は載せない。
+ * 電話番号・メールアドレスは opts.includeContact が true のときだけ載せる（お客様の同意と契約上の取り決めがあるときだけ使う）
+ */
+function buildCaseCardAccepted_(caseNumber, deadline, opts) {
+  var found = findCaseRow_(caseNumber);
+  if (!found) return { ok: false, error: 'not_found' };
+  var o = found.row.o;
+  if (CARD_ACCEPTED_STAGES_.indexOf(String(o['営業段階'])) < 0) return { ok: false, error: '営業段階が現地調査以降ではありません（受託前は buildCaseCard_ を使います）' };
+  if (!str_(o['施工パートナーID']).trim()) return { ok: false, error: '施工パートナーIDが未記入です' };
+  return { ok: true, text: caseCardText_(o, { deadline: deadline, accepted: true, includeContact: !!(opts && opts.includeContact === true) }), internalNote: '写真フォルダの URL を含みます。相手の Google アカウントへ閲覧権限を付けたうえで貼ってください' };
+}
+
+/** メニューの表示用：結果を1つの文字列にする（純粋関数） */
+function caseCardDialogText_(res) { return res && res.ok ? res.text + (res.internalNote ? '\n\n（社内メモ・LINE には貼らない）\n' + res.internalNote : '') : 'カードを作れません：' + str_(res && res.error); }
+
+/** スプレッドシートを開いたときに「運営メニュー」を出す（エディタの「実行」メニューは名前が _ で終わる関数と引数つきの関数を出せないため、運営者が使う操作は下の run…／show… を使う） */
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi().createMenu('運営メニュー')
+      .addItem('案件カード作成（初回）', 'showCaseCard').addItem('案件カード作成（受託後）', 'showCaseCardAccepted')
+      .addSeparator()
+      .addItem('営業台帳のシートを整える（setupSales）', 'runSetupSales')
+      .addItem('テスト案件の確認（削除しない）', 'runPurgeTestCasesDryRun').addItem('テスト案件を削除…', 'runPurgeTestCasesExecute')
+      .addItem('古い写真の確認（削除しない）', 'runPurgeOldPhotosDryRun').addItem('古い写真をゴミ箱へ…', 'runPurgeOldPhotosExecute')
+      .addToUi();
+  } catch (e) { console.error(e); }
+}
+
+// ---- 運営者が使う操作（名前に _ が付かず、引数が要らない）。結果はダイアログに出す（ダイアログが使えない場所では戻り値だけ） ----
+function showResult_(title, obj) {
+  try { var ui = SpreadsheetApp.getUi(); ui.alert(title, JSON.stringify(obj, null, 2), ui.ButtonSet.OK); } catch (e) { console.warn(title + ' ' + JSON.stringify(obj)); }
+  return obj;
+}
+/** 実行前に YES/NO で確認する。ダイアログが使えない（確認できない）ときは実行しない */
+function confirmRun_(title, message) {
+  try { var ui = SpreadsheetApp.getUi(); return ui.alert(title, message, ui.ButtonSet.YES_NO) === ui.Button.YES; } catch (e) { return false; }
+}
+function runSetupSales() { return showResult_('setupSales', setupSales()); }
+function runPurgeTestCasesDryRun() { return showResult_('テスト案件の確認（削除しません）', purgeTestCases_(true)); }
+function runPurgeTestCasesExecute() {
+  var dry = purgeTestCases_(true);
+  if (!dry.count) return showResult_('テスト案件', { ok: true, count: 0, message: '削除する対象はありません', skipped: dry.skipped });
+  if (!confirmRun_('テスト案件を削除しますか？', '次の ' + dry.count + ' 件の行を削除し、写真フォルダをゴミ箱へ移します。\n' + dry.cases.join('\n'))) return showResult_('テスト案件', { ok: false, error: '中止しました（何も削除していません）' });
+  return showResult_('テスト案件を削除しました', purgeTestCases_(false));
+}
+function runPurgeOldPhotosDryRun() { return showResult_('古い写真の確認（削除しません）', purgeOldPhotos_(undefined, true)); }
+function runPurgeOldPhotosExecute() {
+  var dry = purgeOldPhotos_(undefined, true);
+  if (!dry.ok) return showResult_('古い写真', dry);
+  if (!dry.count) return showResult_('古い写真', { ok: true, count: 0, message: '対象はありません', skipped: dry.skipped });
+  if (!confirmRun_('写真フォルダをゴミ箱へ移しますか？', '次の ' + dry.count + ' 件の写真フォルダをゴミ箱へ移します（30日間は復元できます）。\n' + dry.cases.join('\n'))) return showResult_('古い写真', { ok: false, error: '中止しました（何も削除していません）' });
+  return showResult_('写真フォルダをゴミ箱へ移しました', purgeOldPhotos_(undefined, false));
+}
+
+function showCaseCard() { return showCaseCardDialog_(false); }
+function showCaseCardAccepted() { return showCaseCardDialog_(true); }
+function showCaseCardDialog_(accepted) {
+  var ui = SpreadsheetApp.getUi();
+  var a = ui.prompt('案件カード作成', '案件番号（例：MAT-20261005-001）', ui.ButtonSet.OK_CANCEL);
+  if (a.getSelectedButton() !== ui.Button.OK) return null;
+  var b = ui.prompt('回答期限', '回答期限（例：12/20 18時まで。空欄なら【要設定】）', ui.ButtonSet.OK_CANCEL);
+  if (b.getSelectedButton() !== ui.Button.OK) return null;
+  var res = accepted ? buildCaseCardAccepted_(a.getResponseText(), b.getResponseText()) : buildCaseCard_(a.getResponseText(), b.getResponseText());
+  var text = caseCardDialogText_(res);
+  ui.alert(accepted ? '案件カード（受託後）' : '案件カード', text, ui.ButtonSet.OK);
+  return text;
 }
 
 function doPost(e) {

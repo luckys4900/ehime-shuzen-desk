@@ -78,6 +78,20 @@
 
 ---
 
+## 2b. 2種類の E2E を区別する
+
+| | (a) Google 実環境の送信 E2E | (b) 事業フローのシミュレーション |
+|---|---|---|
+| スクリプト | `scripts/e2e-live.mjs` | `scripts/e2e-business-sim.mjs` |
+| 何を確かめるか | 運営者がデプロイした Apps Script・スプレッドシート・ドライブ・メールが、実際に動くこと（フォーム → 案件番号 → 行 → 写真 → 通知。応答の `business_line` も照合） | `Code.gs` の業務ロジックが、営業 → 問い合わせ → 案件 → 協力会社 → 見積 → 成約 → 報酬 → 入金／辞退／取消／追加工事／入金不足 まで一貫して動くこと（PASS/FAIL を stderr に、要約 JSON を stdout に出す） |
+| 実行場所・前提 | 運営者のデプロイ（`ENDPOINT`・`E2E_TOKEN`・`E2E_CONFIRM=yes`）が必要。テスト案件を実際に送信する | ローカルだけ。Google に何も送らない。Google サービスは `scripts/test-backend.mjs` の模擬環境 |
+| データ | `【テスト】` の架空データ（`TEST-` 番号）。確認後に `purgeTestCases_` で削除 | `テスト不動産株式会社`・`example.com`・`555` の電話番号などの明らかな架空値。報酬率 `0.10` は**シミュレーション内だけのテスト専用の仮定値**で、実際の報酬率ではない |
+| 合格の意味 | G6（E2E 合格）の条件の一部 | 実環境の代わりにはならない。実環境の権限・共有設定・メール到達は (a) と手動確認でしか確かめられない |
+
+どちらも `node scripts/test-backend.mjs`（単体）とは別です。変更後は (b) をいつでも実行でき、デプロイのたびに (a) を実行します。
+
+---
+
 ## 3. ロールバック
 
 | 状況 | 戻し方 |
@@ -164,4 +178,4 @@
 - `Code.gs`：`isTestCase_`（`test === true` かつ `e2e_token` がスクリプト プロパティ `E2E_TOKEN` と一致。未設定ならテストモード無効）。テストは `TEST-<接頭辞>-yyyymmdd-nnn`（別の連番）、対応状況＝見送り・失注、メモ＝E2E テスト、件名 `[TEST]`、法人ID は紐づけない（営業台帳に触れない）。行と写真は保存する。トークン不一致・会社名が `【テスト】` だけの送信は通常の案件で、メモに注意書き。`purgeTestCases_(dryRun=true)`：`TEST-` かつメモ `E2E テスト` の行だけが対象（既定は確認のみ）。写真フォルダは `PHOTO_FOLDER_ID` の配下で名前が案件番号と一致するものだけをゴミ箱へ。
 - `src/assets/main.js`：URL に `?e2e=<トークン>` があるときだけ `test: true` と `e2e_token` を付け、送信ボタンの上に「テスト送信モード」を表示する。
 - `scripts/e2e-live.mjs`：`E2E_CONFIRM=yes`・`E2E_TOKEN`・`ENDPOINT`（script.google.com の `/exec` URL）が必要。2事業（repair_desk / sale_support）のテスト案件を送り、結果と手動確認のチェックリストを出力する。
-- 検証：`node scripts/test-backend.mjs`（59 件）、`node scripts/qa.mjs`（e2e の確認 6 件・busy の案内 1 件を含む。123 件）。
+- 検証：`node scripts/test-backend.mjs`（78 件）、`node scripts/qa.mjs`（e2e の確認 6 件・busy の案内 1 件を含む。123 件）。
