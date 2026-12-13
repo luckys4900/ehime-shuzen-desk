@@ -31,10 +31,24 @@ def main(argv=None, env=None):
     sp.add_parser('run-nightly')
     sp.add_parser('status')
     sp.add_parser('ingest-findings')
+    q = sp.add_parser('queue', help='修正依頼キュー（オーナーのPCで claude -p を使って文面を直す）')
+    qs = q.add_subparsers(dest='qsub', required=True)
+    for _n, _h in (('run', '依頼を取得→修正→監査→結果を送る'), ('status', '件数と控えの状態'), ('preflight', '検査だけ（claudeの文面処理はしない）')):
+        _p = qs.add_parser(_n, help=_h)
+        if _n != 'status':
+            _p.add_argument('--demo-allow-cloud-session', action='store_true', help='クラウドのデモ専用（QUEUE_DEMO_ENV=cloud-sandbox のときだけ有効。BATからは使わない）')
     f = sp.add_parser('fetch')
     f.add_argument('url')
     f.add_argument('--single-view', action='store_true')
     a = ap.parse_args(argv)
+    if a.cmd == 'queue':
+        from . import queue_runner
+        try:
+            _dd = data_dir(env)
+        except ConfigError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        return queue_runner.cli(a.qsub, _dd, env=env, demo=getattr(a, 'demo_allow_cloud_session', False))
     try:
         dd = data_dir(env)
     except ConfigError as e:
