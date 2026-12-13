@@ -26,6 +26,13 @@ export const AI_RE = /ANTHROPIC|api\.anthropic|aiCall_|aiRewrite_|aiAudit_|UrlFe
 const w = (dir, name, text) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, name), text); };
 const j = (o) => JSON.stringify(o, null, 2) + '\n';
 
+/** sendNow_（送付の前提条件の「いま」）は、管理側のバンドルの中で1回だけ定義され、どこでも再代入されないこと（本番で時刻を差し替えられない） */
+export function assertSingleSendNow(sources) {
+  const all = Object.entries(sources).map(([name, src]) => [name, String(src).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')]);
+  const defs = all.reduce((n, [, s]) => n + (s.match(/function\s+sendNow_\s*\(/g) || []).length, 0);
+  if (defs !== 1) throw new Error('sendNow_ must be defined exactly once in the admin bundle (found ' + defs + ')');
+  for (const [name, s] of all) if (/\bsendNow_\s*=[^=]/.test(s)) throw new Error('sendNow_ must not be reassigned in the admin bundle (' + name + ')');
+}
 export function buildGas(out) {
   rmSync(out, { recursive: true, force: true });
   const code = readFileSync(join(gas, 'Code.gs'), 'utf8');
@@ -38,6 +45,7 @@ export function buildGas(out) {
   // admin：doPost/doGet（公開受付の入口）を除いた Code.gs ＋ Sales.gs ＋ AdminApp.gs ＋ admin.html
   const adminCode = code.replace(/\/\/ @intake-entry-begin[\s\S]*?\/\/ @intake-entry-end\n?/, '');
   if (adminCode === code) throw new Error('intake-entry marker not found in Code.gs');
+  assertSingleSendNow({ 'Code.gs': adminCode, 'Review.gs': review, 'Sales.gs': readFileSync(join(gas, 'Sales.gs'), 'utf8'), 'Ai.gs': readFileSync(join(gas, 'Ai.gs'), 'utf8'), 'AdminApp.gs': readFileSync(join(gas, 'AdminApp.gs'), 'utf8') });
   w(join(out, 'admin'), 'Code.gs', adminCode);
   w(join(out, 'admin'), 'Review.gs', review);
   w(join(out, 'admin'), 'Sales.gs', readFileSync(join(gas, 'Sales.gs'), 'utf8'));

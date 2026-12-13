@@ -62,9 +62,15 @@ function termsMostRestrictive_(list) {
   list.forEach(function (x) { var c = termsCodeOf_(x.code) || ''; if (!c) return; if (!best || TERMS_RANK_[c] > TERMS_RANK_[best.code]) best = { code: c, note: x.note || '' }; });
   return best || { code: '', note: '' };
 }
-/** その文面に効く規約確認：会社の評価の値と、文面（監査の行）の値のうち、最も厳しいもの */
-function termsEffective_(a, ev) {
-  return termsMostRestrictive_([{ code: ev ? ev['規約確認'] : '', note: ev ? String(ev['規約確認メモ'] || '') : '' }, { code: a ? a.o['規約確認'] : '', note: a ? String(a.o['規約確認メモ'] || '') : '' }]);
+/** その文面に効く規約確認：会社単位。会社の評価の値と、その会社のすべてのチャネルの文面の値（companyTerms_ と同じ集合）のうち、最も厳しいもの。
+ *  どれか1つのチャネルが RESTRICTED なら、会社のすべてのチャネルが承認できない（規約は、サイト単位の事実）。値が空のものは「書かれていない」として無視し、すべて空のときだけ未確認。
+ *  terms_check=OK は、実際に規約ページを読んで確認したときだけ出す約束（取り込みでは、確認内容のメモが必須）。 */
+function termsEffective_(a, ev, auds) {
+  var rows = auds || (a ? (auditsByCompany_().latest[String(a.o['法人ID'])] || {}) : {});
+  var list = [{ code: ev ? ev['規約確認'] : '', note: ev ? String(ev['規約確認メモ'] || '') : '' }];
+  ['email', 'form', 'phone'].forEach(function (ch) { if (rows[ch]) list.push({ code: rows[ch].o['規約確認'], note: String(rows[ch].o['規約確認メモ'] || '') }); });
+  if (a) list.push({ code: a.o['規約確認'], note: String(a.o['規約確認メモ'] || '') });
+  return termsMostRestrictive_(list);
 }
 /** 使う時点（下書き・送信の記録・今日の営業）での承認の再確認。承認のあとに、規約確認・送付保留・ゲート・施工パートナー側・除外などで条件を満たさなくなっていたら、承認を「要再確認」にして、理由を返す（無ければ ''） */
 function revalidateApproval_(cid, ch, now) {
@@ -77,9 +83,22 @@ function revalidateApproval_(cid, ch, now) {
   recordHistory_('文面監査', cid, '承認の無効化', '承認済み', '要再確認', currentUser_(), '使う時点の再確認で、条件を満たさなくなっていた：' + p, now);
   return p;
 }
+/** 下書き・送信の記録の前に：その会社・チャネルの文面が「承認済み」で、使う時点の再確認も通ること。無ければ理由 */
+function outreachApprovalProblem_(cid, ch, now) {
+  var a = latestAudit_(cid, ch);
+  if (!a || String(a.o['承認']) !== '承認済み') return '承認済みの文面がありません（文面を監査して承認してから、下書きを作ります）';
+  var rv = revalidateApproval_(cid, ch, now || new Date());
+  return rv ? '承認が無効になりました（要再確認）：' + rv : '';
+}
+/** 台帳のサイドバーに出す、法人カードの「下書き」を出せない理由（承認済みのメール文面が無い／条件を満たさない）。無ければ '' */
+function companyDraftBlock_(cid) {
+  var a = latestAudit_(cid, 'email');
+  if (!a || String(a.o['承認']) !== '承認済み') return '承認済みの文面がありません（承認は、管理画面の「下書き・承認」から）';
+  return approveProblem_(cid, 'email', a, latestEvals_()[cid]) || '';
+}
 /** 規約確認による承認の可否（承認できない理由。無ければ ''） */
-function termsProblem_(company, a, ev) {
-  var t = termsEffective_(a, ev), n = t.note ? '（' + t.note + '）' : '';
+function termsProblem_(company, a, ev, auds) {
+  var t = termsEffective_(a, ev, auds), n = t.note ? '（' + t.note + '）' : '';
   if (t.code === 'OK') return '';
   if (t.code === 'RESTRICTED') return '規約に制限があります' + n + '。承認できません';
   if (t.code === 'FETCH_FAILED') return '規約ページを取得できませんでした' + n + '。人が画面で確認するまで承認できません';
@@ -98,6 +117,7 @@ function importProspectRow_(o, now) {
   if (o['推奨チャネル'] && !ch) return { ok: false, reason: '推奨チャネルは メール／フォーム／電話（email／form／phone）' };
   if (isPartnerSideName_(name)) return { ok: false, reason: '施工パートナー候補（協力会社）と同じ会社です。顧客の営業先には入れません' };
   var tc = termsCodeOf_(o['terms_check']); if (tc === null) return { ok: false, reason: 'terms_check は OK／NO_TERMS_PAGE／RESTRICTED／FETCH_FAILED（または空）' };
+  if (tc === 'OK' && !str_(o['terms_check_note'], 300).trim()) return { ok: false, reason: 'terms_check=OK には、確認した内容（terms_check_note）が必要です（OK は、実際に規約ページを読んで確認したときだけ）' };
   var rk = rankCompareFromRow_(o);
   var cid = resolveCompanyId_(importId, name), added = false, blocked = false, updated = false;
   if (!cid) {
@@ -214,7 +234,7 @@ function bulkCandidates_() {
       if (String(a.o['状態']) === '未監査') { skipped.unaudited++; return; }
       if (String(a.o['状態']) !== '合格') { skipped.fail++; return; }
       if (!ev[cid] || String(ev[cid]['ゲート']) !== 'PASS') { skipped.gate++; return; }
-      if (termsProblem_(c, a, ev[cid])) { skipped.terms++; return; }
+      if (termsProblem_(c, a, ev[cid], au[cid])) { skipped.terms++; return; }
       out.push({ cid: cid, name: String(c['法人名']), channel: ch, version: a.o['版'], score: a.o['合計点'], rank: String(ev[cid]['優先順位'] || ''), total: ev[cid]['合計'], subject: String(a.o['件名']) });
     });
   });
@@ -269,8 +289,9 @@ function draftApprovedEmail_(cid, now) {
   now = now || new Date();
   var who = whoHuman_();
   if (!who) return fail_('no_approver', '操作している人を特定できません');
+  var cf0 = findCompanyById_(cid); if (cf0 && partnerSideNameOfCompany_(cf0.row.o)) return fail_('partner_side', '施工パートナー候補（協力会社）と同じ会社です。顧客向けの下書きは作りません');
   var t = outreachText_(cid, 'email');
-  if (!t.ok) return t;
+  if (!t.ok) return t.error === 'no_message' ? fail_('not_approved', '承認済みの文面がありません（文面を監査して承認してから、下書きを作ります）') : t;
   if (!t.approved) return fail_('not_approved', 'この文面はまだ承認されていません（先に承認してください）');
   var rvE = revalidateApproval_(cid, 'email', now); if (rvE) return fail_('approval_invalid', '承認が無効になりました（要再確認）：' + rvE);
   var c = findCompanyById_(cid).row.o;

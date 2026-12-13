@@ -1562,6 +1562,8 @@ function createOutreachDraft_(companyId, o, now) {
   if (/^yes$/i.test(String(c['除外'] || '').trim())) return fail_('excluded', '除外の法人には作りません');
   if (truthy_(c['再連絡禁止'])) return fail_('do_not_contact', '再連絡禁止の法人には作りません');
   var isForm = /^(FORM|FORM_OK|フォーム)$/i.test(channel), isPhone = /^(PHONE|PHONE_OK|PHONE_FIRST|電話)$/i.test(channel);
+  var chKey = isForm ? 'form' : isPhone ? 'phone' : 'email';
+  if (typeof outreachApprovalProblem_ === 'function') { var apr = outreachApprovalProblem_(cid, chKey, now); if (apr) return fail_('not_approved', apr); }       // 下書き・送信の共通の出口：承認済みの文面で、使う時点の再確認（規約確認・ゲート・送付保留・施工パートナー側）も通ること。どの入口からでも、これを避けられない
   if (isPhone && truthy_(c['電話不可'])) return fail_('phone_blocked', '返信で電話は不要との連絡がありました。電話の営業連絡は記録しません');
   if (channel !== 'EMAIL_OK' && !isForm && !isPhone) return fail_('channel', 'チャネルが EMAIL_OK（メール可）ではありません');
   if (!approver || !isHumanName_(approver)) return fail_('no_approver', '承認者（人の名前）が必要です');
@@ -3395,7 +3397,7 @@ function companyCard_(co, row, now, acts) {
   var lpPath = String(lead.lp_path || '') || lpPathFor_(lead.segment || o['業種区分']);
   return { kind: 'company', id: String(o['法人ID']), title: String(o['法人名'] || ''), org: String(o['法人名'] || ''), priority: '', gate: '', why: row ? row[2] : '', url: String(o['取得元URL'] || o['公式URL'] || ''), fact: '公開情報：' + String(o['公開連絡先'] || '（記載なし）'), factNote: '法人シートの記録',
     hypothesis: String(lead.hypothesis || ''), channel: ch, channelEvidence: String(o['営業用メール取得元'] || ''), deadline: '', decision: '', invalid: '', text: fillLp_(String(o['提案文面'] || lead['営業文面'] || ''), lpPath, medium, String(o['法人ID'])),
-    phoneScript: String(o['提案電話台本'] || lead['電話台本'] || ''), companyId: String(o['法人ID']), hasCompany: true, lp: lpStatus_(lpPath), next: row ? row[4] : '',
+    phoneScript: String(o['提案電話台本'] || lead['電話台本'] || ''), companyId: String(o['法人ID']), hasCompany: true, lp: lpStatus_(lpPath), draftBlock: typeof companyDraftBlock_ === 'function' ? companyDraftBlock_(String(o['法人ID'])) : '', next: row ? row[4] : '',
     dupNote: String(o['検証状態'] || '').indexOf('重複の可能性') === 0 || (row && String(row[2]).indexOf('重複の可能性') >= 0) ? '重複の可能性：同じURL・メールの別の法人があります。確認するまで下書きは作れません' : '',
     statusLine: [String(o['次回行動']) === '初回連絡の再検討' ? '保留にしました（14日後に再検討）' : '', activityStatusLine_(String(o['法人ID']), now, acts)].filter(Boolean).join('／') };
 }
@@ -3447,7 +3449,7 @@ function sidebarData() {
 /** 承認：判断を「承認」にする（送らない・下書きも作らない）。法人カードは「下書き作成」が承認を兼ねる */
 function sbApprove(id) {
   guardAdmin_();
-  if (sbIsCompany_(id)) return fail_('use_draft', '法人の候補は「下書き作成」を押すと、あなたの承認として下書きを作ります');
+  if (sbIsCompany_(id)) return fail_('use_draft', '法人の文面の承認は、管理画面の「下書き・承認」で行います（承認してから、「下書き作成」を押します）');
   return setLeadDecision_(id, '承認', currentUser_(), '営業画面から承認', new Date());
 }
 function sbHold(id) {
@@ -3521,6 +3523,7 @@ function sbDraft(id, text) {
   if (sbIsCompany_(id)) {
     var co = findCompanyById_(id);
     if (!co) return fail_('not_found', '法人が見つかりません');
+    if (typeof draftApprovedEmail_ === 'function') return draftApprovedEmail_(String(id), now);       // 管理プロジェクト：法人カードの下書きは、承認済み・監査済みのメール文面だけ（「下書き作成が承認を兼ねる」経路は廃止）。規約確認・ゲート・使う時点の再確認もここで行う
     // 法人カード：法人の「提案チャネル」（記録）が必要。既定のチャネルは持たない（無ければ、同じ会社でゲートが通ったリードのチャネル）。ゲート（同じ会社のリード・営業受付条件）は createOutreachDraft_ が最新の状態で再確認する
     cid = id; channel = String(co.row.o['提案チャネル'] || '').trim();
     if (!channel) { var gl = (readTable_('リード候補') || { rows: [] }).rows.filter(function (r) { return r.o.gate_status === 'pass' && LEAD_CHANNELS.indexOf(String(r.o.sales_channel || '')) >= 0 && identityMatch_(coIdent_(co.row.o), leadIdent_(r.o)); })[0]; channel = gl ? String(gl.o.sales_channel) : ''; }
@@ -3576,6 +3579,7 @@ function sbPhone(id, result, memo, nextDate) {
   if (!cf) return fail_('not_found', '法人が見つかりません');
   if (typeof partnerSideNameOfCompany_ === 'function' && partnerSideNameOfCompany_(cf.row.o)) return fail_('partner_side', '施工パートナー候補（協力会社）と同じ会社です。顧客向けの電話の記録は作りません');
   if (result !== '営業お断り' && typeof sendPrereqProblem_ === 'function') { var preq = sendPrereqProblem_(now); if (preq) return fail_('prereq', preq); }       // 電話も営業連絡。前提条件が未完了の間は記録しない（ただし「営業お断り」は、連絡を止める記録なので、常に残せる）
+  if (result !== '営業お断り' && typeof outreachApprovalProblem_ === 'function') { var apv = outreachApprovalProblem_(cid, 'phone', now); if (apv) return fail_('not_approved', apv); }       // 電話の台本も、承認済みで、使う時点の再確認を通ったものだけ（「営業お断り」は、連絡を止める記録なので常に残せる）
   if (isBlockedCo_(cf.row.o) || blockedTwin_(cf.row.o)) return fail_('excluded', '除外・再連絡禁止の法人です。電話の記録は作りません（拒否・除外した会社に、新しい法人を作ることも、連絡することもしません）');
   if (truthy_(cf.row.o['電話不可'])) return fail_('phone_blocked', '返信で電話は不要との連絡がありました。電話の記録は作りません（メールは人の判断）');
   var nextBy = ext ? [ext.next, ext.days || 0] : { '担当者と話せた': ['資料送付の可否を確認して連絡する', 3], '不在・折返し': ['折り返しの電話をする', 1], '担当者不明': ['担当者を確認して再度電話する', 3], 'その他': ['', 0], '営業お断り': ['', 0] }[result];
@@ -3761,7 +3765,7 @@ var SIDEBAR_HTML_ = [
   'el("div",null,[el("b",{text:"なぜ今："}),el("span",{text:c.why})]),el("div",null,[el("b",{text:"根拠URL："}),link(c.url)]),',
   'el("div",{cls:"fact"},[el("b",{text:"確認できた事実"}),el("span",{cls:"note",text:"（"+c.factNote+"）"}),el("div",{text:c.fact})]),c.channelEvidence?el("div",{cls:"meta",text:"チャネルの根拠："+c.channelEvidence}):null,',
   'el("div",{cls:"hyp"},[el("b",{text:"仮説（先方には未確認）："}),el("div",{text:c.hypothesis||"（なし）"})]),ta,',
-  'b("承認","sbApprove",function(){return[c.id]}),b("下書き作成","sbDraft",function(){return[c.id,ta.value]}),b("文面修正(保存)","sbSaveText",function(){return[c.id,ta.value]}),',
+  'b("承認","sbApprove",function(){return[c.id]}),(c.draftBlock?el("div",{cls:"pill warn",text:c.draftBlock}):b("下書き作成","sbDraft",function(){return[c.id,ta.value]})),b("文面修正(保存)","sbSaveText",function(){return[c.id,ta.value]}),',
   'phoneBtn(c,msg),b("保留","sbHold",function(){return[c.id]}),b("除外","sbExclude",function(){return[c.id,prompt("除外の理由（任意）")||""]}),',
   'btn("施工側確認","sbPartnerCheck",function(){return[c.id]},msg,function(r){if(r&&r.ok&&r.text)box(host,"施工パートナーへの確認依頼文",r.text)}),msg]);return host}',
   'function replyCard(c){var msg=el("div",{cls:"msg"});var host=el("div",{cls:"card"},[el("h3",{text:c.title+"　["+c.cls+"]"}),el("div",{cls:"meta",text:"受信 "+(c.received||"")+(c.state?" / 状態 "+c.state:"")+(c.caseNo?" / 案件 "+c.caseNo:"")}),statusLine(c),',

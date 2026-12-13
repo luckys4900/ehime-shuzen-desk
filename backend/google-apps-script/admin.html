@@ -376,6 +376,7 @@ SCREENS.today = function () {
   return Promise.all([call('adminToday'), call('adminAiUsage')]).then(function (rs) {
     var d = rs[0]; state.phoneChoices = d.phoneChoices; state.ai = rs[1];
     var root = h('div', null, h('h2', { text: '今日の営業（' + (d.tasks.length + d.leads.length) + '件）' }), h('p', { class: 'muted', text: '承認済みの文面がある会社を、評価の高い順に並べています。会社の行をタップすると、詳細と「次にやること」のボタンが開きます。再連絡できない会社・返信や案件がある会社は出しません。' }), demoNote('デモ：メールは送られません。下書きまでです'));
+    if (d.prereqBlock) { root.appendChild(h('div', { class: 'status warn', role: 'alert' }, h('div', { class: 'grow' }, h('b', { text: d.prereqBlock }), h('div', { class: 'muted', text: '初期設定の「送付の前提条件」を、すべて確認すると表示されます。' }), h('button', { class: 'primary block', style: 'margin-top:8px', text: '初期設定へ（送付の前提条件）', onclick: function () { go('setup'); } })))); return root; }
     if (!d.tasks.length && !d.leads.length) root.appendChild(h('div', { class: 'card' }, h('p', { text: '今日やる営業はありません。' }), h('button', { class: 'primary', text: '承認できる文面を見る', onclick: function () { go('drafts'); } })));
     var STEP = { approve: '承認する', draft: '下書きを作る', send_in_gmail: 'Gmailで送る', need_url: 'フォームのURLを登録', send: 'フォームに送る', call: '電話する', sent: '送信済み' };
     d.tasks.forEach(function (c, i) {

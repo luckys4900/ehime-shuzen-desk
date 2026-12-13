@@ -25,7 +25,7 @@
     var rows = NAMES.map(function (n, i) {
       var s = sc(i, n[4]), id = 'C-' + String(i + 1).padStart(4, '0');
       return [id, n[0], n[1], n[2], GATE[i], s[0], s[1], s[2], s[3], s[4], s[5], n[4], n[3], '管理物件の小さな修繕を、窓口として受けられる可能性（架空）', '繁忙期に外注先が足りなくなる仮説（未確認）', 'https://example.com/src/' + (i + 1), '2026-12-0' + (1 + i % 8),
-        '公式サイトに「管理物件の修繕のご相談はお電話・フォームから」と記載（架空）', '担当部署は総務または管理課と推測', '窓口の担当者名・修繕の発注頻度', CHAN[i], LP[n[1]], i === 1 ? '2026/12/10 に、根拠の強さを比べて2位→1位に上げた（架空）' : '', i === 1 ? JSON.stringify(RANKCMP) : '', (TERMS[i] || ['OK', ''])[0], (TERMS[i] || ['OK', ''])[1]].map(function (v) { return /[,"\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v; }).join(',');
+        '公式サイトに「管理物件の修繕のご相談はお電話・フォームから」と記載（架空）', '担当部署は総務または管理課と推測', '窓口の担当者名・修繕の発注頻度', CHAN[i], LP[n[1]], i === 1 ? '2026/12/10 に、根拠の強さを比べて2位→1位に上げた（架空）' : '', i === 1 ? JSON.stringify(RANKCMP) : '', (TERMS[i] || ['OK', '規約ページを読んで確認（架空）'])[0], (TERMS[i] || ['OK', '規約ページを読んで確認（架空）'])[1]].map(function (v) { return /[,"\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v; }).join(',');
     });
     return head + '\n' + rows.join('\n');
   }

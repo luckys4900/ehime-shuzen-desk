@@ -272,7 +272,7 @@ function adminHome() {
   var toFee = cx.cases.filter(function (r) { return String(r.o['営業段階']) === '施工完了' && !cx.fees.some(function (f) { return String(f.o['案件ID']) === String(r.o['案件番号']) && String(f.o['状態']) !== '取消'; }); }).length;
   var toWon = cx.cases.filter(function (r) { return String(r.o['営業段階']) === '見積提出'; }).length;
   var payWait = cx.fees.filter(function (f) { return ['未請求', '請求済', '差異あり'].indexOf(String(f.o['状態'])) >= 0; }).length;
-  var night = nightView_(now), counts = { tasks: tasks.length + legacy, replies: replies, followups: fu.length, partner: pst.pending, cases: wait, pay: payWait, blockers: bl.length, bulk: bulk };
+  var night = nightView_(now), counts = { tasks: sendPrereqProblem_(now) ? 0 : tasks.length + legacy, replies: replies, followups: fu.length, partner: pst.pending, cases: wait, pay: payWait, blockers: bl.length, bulk: bulk };
   var cosH = byKey_(T_('法人'), '法人ID'), proposedN = cx.cases.filter(function (r) { return caseView_(r, cx, cosH).proposedQuote !== null; }).length;
   var openTaskN = T_(TASK_SHEET).filter(function (r) { return String(r.o['状態']) === '未完了'; }).length;
   var next = [];
@@ -299,7 +299,9 @@ function adminToday() {
   var leadsT = readTable_('リード候補'), leadById = {}, acts = cx.acts;
   if (leadsT) leadsT.rows.forEach(function (r) { leadById[String(r.o.item_id)] = r; });
   var leads = top.filter(function (r) { return r.meta.kind === 'lead' && leadById[r.meta.id] && !isPartnerSideName_(String(leadById[r.meta.id].o.org || leadById[r.meta.id].o.title || '')); }).map(function (r) { return leadCard_(leadById[r.meta.id], now, acts); });
-  return plain_({ ok: true, tasks: tasks.map(function (v) { v.openChannels = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch] && !approveProblem_(v.id, ch, cx.audits.latest[v.id] && cx.audits.latest[v.id][ch], cx.evals[v.id]); }); return v; }).filter(function (v) { return v.openChannels.length > 0; }), leads: leads, phoneChoices: PHONE_RESULT_CHOICES, limit: limitFromProp_('OUTREACH_DAILY_CAP', 5) });
+  var preBlock = sendPrereqProblem_(now) ? '送付の前提条件が未完了のため、今日の営業は表示されません' : '';       // 前提条件が未完了の間は、カードを出さない（押しても送れないものを「今日やること」に見せない）
+  if (preBlock) { tasks = []; leads = []; }
+  return plain_({ ok: true, prereqBlock: preBlock, tasks: tasks.map(function (v) { v.openChannels = ['email', 'form', 'phone'].filter(function (ch) { return v.approval[ch] === 'approved' && !v.done[ch] && !approveProblem_(v.id, ch, cx.audits.latest[v.id] && cx.audits.latest[v.id][ch], cx.evals[v.id]); }); return v; }).filter(function (v) { return v.openChannels.length > 0; }), leads: leads, phoneChoices: PHONE_RESULT_CHOICES, limit: limitFromProp_('OUTREACH_DAILY_CAP', 5) });
 }
 
 function termsCounts_(cx) {

@@ -207,10 +207,12 @@ function importAuditItem_(it, now) {
   if (sb === null) return { ok: false, reason: 'send_block は文字列' };
   var tcode = termsCodeOf_(it.terms_check === undefined || it.terms_check === null ? '' : it.terms_check); if (tcode === null) return { ok: false, reason: 'terms_check は OK／NO_TERMS_PAGE／RESTRICTED／FETCH_FAILED（または空）' };
   var tnote = typeof it.terms_check_note === 'string' ? str_(it.terms_check_note, 300).trim() : '';
+  if (tcode === 'OK' && !tnote) return { ok: false, reason: 'terms_check=OK には、確認した内容（terms_check_note）が必要です（OK は、実際に規約ページを読んで確認したときだけ）' };
   var f = af.fields, al = auditsByCompany_().all[cid] || {}, prev = (al[ch] || []).filter(function (r) { return versionCmp_(r.o['版'], ver) === 0; })[0];
   if (prev) {
     if (String(prev.o['本文']) === body && String(prev.o['件名']) === subject) {
-      if (String(prev.o['送付保留'] || '') !== sb || String(prev.o['規約確認'] || '') !== tcode || String(prev.o['規約確認メモ'] || '') !== tnote) withLock_(function () { var t = mustTable_(AUDIT_SHEET); setCellByName_(t.sheet, t.headers, prev.n, '送付保留', cellFor_('送付保留', sb)); setCellByName_(t.sheet, t.headers, prev.n, '規約確認', cellFor_('規約確認', tcode)); setCellByName_(t.sheet, t.headers, prev.n, '規約確認メモ', cellFor_('規約確認メモ', tnote)); });       // 文面は同じで、送付保留だけが変わった
+      if (String(prev.o['送付保留'] || '') !== sb || String(prev.o['規約確認'] || '') !== tcode || String(prev.o['規約確認メモ'] || '') !== tnote) withLock_(function () { var t = mustTable_(AUDIT_SHEET); setCellByName_(t.sheet, t.headers, prev.n, '送付保留', cellFor_('送付保留', sb)); setCellByName_(t.sheet, t.headers, prev.n, '規約確認', cellFor_('規約確認', tcode)); setCellByName_(t.sheet, t.headers, prev.n, '規約確認メモ', cellFor_('規約確認メモ', tnote)); });
+        if (String(prev.o['承認']) === '承認済み' && typeof revalidateApproval_ === 'function') revalidateApproval_(cid, ch, now);       // 同じ版で規約確認などだけが変わった：条件を満たさなくなっていたら、すぐ「要再確認」にする       // 文面は同じで、送付保留だけが変わった
       return { ok: true, unchanged: true, state: String(prev.o['状態']) };
     }
     return { ok: false, reason: '同じ版（' + ver + '）に別の内容がある。版を上げて取り込む（承認済みの文面は上書きしません）' };
